@@ -262,9 +262,7 @@ export class VehicleRunner {
   setProperty(label: string, value: PropertyInput): void {
     if (this.status !== "ready") throw new Error(`the runner is ${this.status}, not ready`);
     const entry = propertyEntry(label, value);
-    const entries = this.vm.properties().filter(e => labelText(e.label) !== label);
-    entries.push(entry);
-    this.vm.setProperties(entries);
+    this.vm.setProperty(entry.label, entry.value);
   }
 
   /** Every property and its value, as text labels. Text values that are not UTF-8 read lossily. */
@@ -447,9 +445,19 @@ export class VehicleRunner {
         if (!drawn || !drawn.poweredOn) return;
         const { width, height } = drawn;
         // No onDraw: a powered monitor with nothing drawn on it is blank, not stale.
-        const pixels = outcome === "completed" ? this.vm.frame().copy() : new Uint8Array(width * height * 4);
+        // The engine's frame is compared where it lies (a borrowed view, valid
+        // until the next call into the engine) and copied only when it changed.
         const last = this.lastFrames.get(number);
-        if (last && last.width === width && last.height === height && sameBytes(last.pixels, pixels)) return;
+        const sameSize = last !== undefined && last.width === width && last.height === height;
+        let pixels: Uint8Array;
+        if (outcome === "completed") {
+          const lease = this.vm.frame();
+          if (sameSize && sameBytes(last.pixels, lease.pixels)) return;
+          pixels = lease.copy();
+        } else {
+          pixels = new Uint8Array(width * height * 4);
+          if (sameSize && sameBytes(last.pixels, pixels)) return;
+        }
         const frame: ScreenFrame = { screen: number, width, height, pixels };
         this.lastFrames.set(number, frame);
         this.freshFrames.set(number, frame);

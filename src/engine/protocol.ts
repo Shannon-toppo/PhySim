@@ -11,6 +11,7 @@ import type { PhysState } from "./physState";
 import type { LogLine, ScreenFrame } from "./runner";
 import type { ScreenInfo, ScreenRequest, TouchState } from "./screens";
 import type { ControlsInfo } from "./controls";
+import type { ScriptError } from "./scriptError";
 
 export interface StartOptions {
   /** Absolute path of the script to run. */
@@ -72,6 +73,6 @@ export type FromWorker =
   | { type: "stopped"; reason: "breakpoint" | "step" }
   | { type: "continued" }
   /** The run is over: a Lua error, or the script called simulator:exit(). */
-  | { type: "ended"; reason: "error" | "exit"; message?: string }
+  | { type: "ended"; reason: "error" | "exit"; message?: string; error?: ScriptError }
   | { type: "response"; id: number; ok: true; result: unknown }
   | { type: "response"; id: number; ok: false; error: string };

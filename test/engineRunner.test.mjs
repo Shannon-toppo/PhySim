@@ -11,6 +11,7 @@ const require = createRequire(import.meta.url);
 const { loadEngine } = require("../out/engine/loadEngine.js");
 const { VehicleRunner } = require("../out/engine/runner.js");
 const { chunkName } = require("../out/engine/sourceRoots.js");
+const { describeError } = require("../out/engine/scriptError.js");
 
 const engine = await loadEngine();
 const files = {
@@ -138,6 +139,52 @@ test("an endless loop stops at the instruction budget, not the engine's wall-clo
   assert.throws(() => runner.tick(), /instruction budget/);
   assert.ok(Date.now() - started < 500, "stopped by counting, well before the 1001 ms limit");
   assert.equal(runner.state, "failed");
+});
+
+test("describeError: the kind from the engine's code and stage, the place from the first frame in a user's file", t => {
+  const failure = (sources, extra) => {
+    const { runner, dir } = project(sources, extra);
+    t.after(() => runner.dispose());
+    try { runner.start(); runner.tick(); } catch (err) { return { ...describeError(err), dir }; }
+    assert.fail("the script did not fail");
+  };
+  const at = (e, name, line) => assert.deepEqual([e.file, e.line], [path.join(e.dir, name).replace(/^[A-Z]:/, m => m.toLowerCase()), line]);
+
+  const runtime = failure({ "main.lua": "function onTick()\n  local x = nil\n  return x.y\nend" });
+  assert.equal(runtime.kind, "runtime"); at(runtime, "main.lua", 3);
+  assert.match(runtime.message, /attempt to index a nil value/);
+
+  const syntax = failure({ "main.lua": "\nx = = 1" });
+  assert.equal(syntax.kind, "syntax"); at(syntax, "main.lua", 2);
+
+  // In a required module: the module's line, not the caller's.
+  const inModule = failure({ "main.lua": `require("mod")\nfunction onTick() f() end`, "mod.lua": `function f()\n  error("boom")\nend` });
+  assert.equal(inModule.kind, "runtime"); at(inModule, "mod.lua", 2);
+
+  // Raised in the prelude: the engine's nearest Lua frame is PhySim's; the user's line is the caller.
+  const prelude = failure({ "main.lua": "function onTick()\n  simulator:setInputNumber(40, 1)\nend" });
+  assert.equal(prelude.kind, "runtime"); at(prelude, "main.lua", 2);
+
+  const loop = failure({ "main.lua": "function onTick() while true do end end" });
+  assert.equal(loop.kind, "limit"); at(loop, "main.lua", 1);
+
+  const missing = failure({ "main.lua": `\nrequire("nope")` });
+  assert.equal(missing.kind, "host"); at(missing, "main.lua", 2);
+  assert.match(missing.message, /Could not find require: nope/);
+
+  assert.deepEqual(describeError(new Error("plain")), { message: "plain", kind: "other" });
+  assert.deepEqual(describeError("text"), { message: "text", kind: "other" });
+});
+
+test("describeError: past the engine's wall-clock limit is a timeout, not a limit", t => {
+  // A budget large enough that only the clock can stop it (about a second).
+  const { runner, dir } = project({ "main.lua": "function onTick()\n  while true do end\nend" }, { instructionBudget: 4e9 });
+  t.after(() => runner.dispose());
+  runner.start();
+  let error;
+  try { runner.tick(); } catch (err) { error = describeError(err); }
+  assert.equal(error?.kind, "timeout");
+  assert.deepEqual([error.file, error.line], [path.join(dir, "main.lua").replace(/^[A-Z]:/, m => m.toLowerCase()), 2]);
 });
 
 test("print and debug.log reach onLog with their call site", t => {

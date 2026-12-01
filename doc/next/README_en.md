@@ -175,7 +175,7 @@ where clicking a line takes you to the call that wrote it.
 
 As in the game, call the `input` and `output` functions only inside `onTick` and the `screen` functions only inside `onDraw`. Calling `input.getNumber` inside `onDraw` stops the script with the game's own error, `attempting to use input function outside onTick`. Calling them at the top level of the script, outside any function, is an error too. Keep what the picture needs in variables set in `onTick`.
 
-A Lua error stops the script. The error appears in the Debug Console and as a notification,
+A Lua error stops the script. The error appears in the Debug Console, where clicking it takes you to the line, and as a notification,
 and the monitors keep the picture they had when it stopped. The run also ends when the script calls `simulator:exit()`.
 
 One script runs at a time. Running another file while one is running stops the first.
@@ -300,7 +300,7 @@ The server reads `physim.libraryPaths` from the workspace's `.vscode/settings.js
 |------|--------------|
 | `start_script` | Loads a Lua file and runs its top level. Takes the monitor layout and initial property values |
 | `stop_script` | Stops the run |
-| `get_status` | Run status, tick count, the Lua error, pose, monitors, held inputs, snapshots |
+| `get_status` | Run status, tick count, the Lua error (with its kind, file and line), pose, monitors, held inputs, snapshots |
 | `set_pose` | Sets position, rotation, velocity and angular velocity |
 | `step` | Runs a number of ticks. With `motion` set to `integrate` the position moves by the same math as the panel's Simulate |
 | `play_scenario` | Replays a panel CSV log, one row per tick |

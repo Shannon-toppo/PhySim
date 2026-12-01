@@ -32,7 +32,7 @@ function client(t, source) {
   sim.onLog = l => session.scriptLog(l);
   sim.onStopped = r => session.scriptStopped(r);
   sim.onContinued = () => session.scriptContinued();
-  sim.onEnded = (reason, message) => { if (reason !== "stopped") session.scriptEnded(reason, message); };
+  sim.onEnded = (reason, message, where) => { if (reason !== "stopped") session.scriptEnded(reason, message, where); };
   t.after(() => sim.dispose());
 
   const send = (command, args) => new Promise(resolve => {
@@ -156,6 +156,7 @@ test("a Lua error is written to stderr and terminates the session", async t => {
   const term = await c.event("terminated");
   const err = c.events.slice(0, term.index).find(e => e.event === "output" && e.body.category === "stderr");
   assert.match(err.body.output, /main\.lua:1: boom/);
+  assert.deepEqual([err.body.source?.path, err.body.line], [c.program.replace(/^[A-Z]:/, m => m.toLowerCase()), 1], "the Debug Console links to the line");
 });
 
 test("launch without a program fails; disconnect stops the script", async t => {

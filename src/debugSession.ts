@@ -22,6 +22,7 @@ import type {
 import type { RequestName, Requests } from "./engine/protocol";
 import type { LogLine } from "./engine/runner";
 import { chunkFile, chunkName } from "./engine/sourceRoots";
+import type { ErrorPlace } from "./engine/scriptError";
 
 /** The one Lua thread a microcontroller has. */
 const THREAD_ID = 1;
@@ -134,12 +135,17 @@ export class PhysimDebugSession {
   }
 
   /** The run is over, by an error or by the script's own choice. */
-  scriptEnded(reason: "error" | "exit" | "crash", message?: string): void {
+  scriptEnded(reason: "error" | "exit" | "crash", message?: string, where?: ErrorPlace): void {
     if (this.ended) return;
     this.ended = true;
     if (reason !== "exit") {
       const what = reason === "crash" ? "The engine stopped unexpectedly" : "Lua error";
-      this.event("output", { category: "stderr", output: `${what}: ${message ?? "(no message)"}\n` });
+      this.event("output", {
+        category: "stderr",
+        output: `${what}: ${message ?? "(no message)"}\n`,
+        // The Debug Console shows the place as a link to the line.
+        ...(where ? { source: { path: where.file }, line: where.line } : {})
+      });
     }
     this.event("terminated", {});
   }

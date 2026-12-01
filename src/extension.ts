@@ -116,7 +116,7 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<void> {
   sim.onLog = line => debugSession?.scriptLog(line);
   sim.onStopped = reason => debugSession?.scriptStopped(reason);
   sim.onContinued = () => debugSession?.scriptContinued();
-  sim.onEnded = (reason, message) => {
+  sim.onEnded = (reason, message, where) => {
     void setRunning(false);
     if (reason === "stopped") {
       log("Stopped.");
@@ -129,7 +129,7 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<void> {
       const firstLine = (message ?? "").split("\n")[0];
       vscode.window.showErrorMessage(vscode.l10n.t("PhySim: the script stopped: {0}", firstLine));
     }
-    debugSession?.scriptEnded(reason, message);
+    debugSession?.scriptEnded(reason, message, where);
   };
 
   const debugHost: DebugHost = {

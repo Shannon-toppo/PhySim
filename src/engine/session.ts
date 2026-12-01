@@ -13,6 +13,7 @@ import type { PhysState } from "./physState";
 import type { LogLine, ScreenFrame } from "./runner";
 import type { ScreenInfo, ScreenRequest, TouchState } from "./screens";
 import type { ControlsInfo } from "./controls";
+import { placeOf, type ErrorPlace } from "./scriptError";
 
 export interface SessionEvents {
   started?(files: string[]): void;
@@ -23,7 +24,7 @@ export interface SessionEvents {
   stopped?(reason: "breakpoint" | "step"): void;
   continued?(): void;
   /** The run is over. `crash` is the worker itself dying, as opposed to a Lua error. */
-  ended?(reason: "error" | "exit" | "crash", message?: string): void;
+  ended?(reason: "error" | "exit" | "crash", message?: string, where?: ErrorPlace): void;
 }
 
 interface Pending {
@@ -96,7 +97,7 @@ export class EngineSession {
       case "log": this.events.log?.(msg.line); return;
       case "stopped": this.events.stopped?.(msg.reason); return;
       case "continued": this.events.continued?.(); return;
-      case "ended": this.finish(msg.reason, msg.message); return;
+      case "ended": this.finish(msg.reason, msg.message, placeOf(msg.error)); return;
       case "response": {
         const p = this.pending.get(msg.id);
         if (!p) return;
@@ -107,12 +108,12 @@ export class EngineSession {
     }
   }
 
-  private finish(reason: "error" | "exit" | "crash", message?: string): void {
+  private finish(reason: "error" | "exit" | "crash", message?: string, where?: ErrorPlace): void {
     if (this.over) return;
     this.over = true;
     this.rejectPending(message ?? "the script ended");
     void this.worker.terminate();
-    this.events.ended?.(reason, message);
+    this.events.ended?.(reason, message, where);
   }
 
   private rejectPending(why: string): void {

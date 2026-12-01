@@ -9,6 +9,7 @@ import { readFileSync, statSync } from "fs";
 import { loadEngine } from "./loadEngine";
 import { VehicleRunner } from "./runner";
 import { sanitizeTimeScale, TICKS_PER_SEC } from "./physState";
+import { describeError } from "./scriptError";
 import type { FromWorker, ToWorker, Requests, RequestName } from "./protocol";
 
 if (!parentPort) throw new Error("engine/worker must be started as a worker thread");
@@ -38,6 +39,13 @@ let lastTime = 0;
 
 function post(msg: FromWorker): void { port.postMessage(msg); }
 
+function fail(err: unknown): void {
+  const error = describeError(err);
+  stopTimer();
+  postFrames();
+  post({ type: "ended", reason: "error", message: error.message, error });
+}
+
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
@@ -58,10 +66,10 @@ function resumeTicking(): void {
   schedule(TICK_MS / timeScale);
 }
 
-function end(reason: "error" | "exit", message?: string): void {
+function exited(): void {
   stopTimer();
   postFrames();
-  post({ type: "ended", reason, message });
+  post({ type: "ended", reason: "exit" });
 }
 
 function postFrames(): void {
@@ -81,7 +89,7 @@ function settle(outcome: "completed" | "suspended", reason: "breakpoint" | "step
     return false;
   }
   if (runner.state === "exited") {
-    end("exit");
+    exited();
     return false;
   }
   return true;
@@ -101,7 +109,7 @@ function loop(): void {
       if (!settle(runner.tick(), "breakpoint")) return;
     }
   } catch (err) {
-    end("error", errorText(err));
+    fail(err);
     return;
   }
   if (owed >= TICK_MS) owed = 0;
@@ -139,7 +147,7 @@ async function start(msg: Extract<ToWorker, { type: "start" }>): Promise<void> {
     if (settle(outcome, "breakpoint")) resumeTicking();
   } catch (err) {
     early = null;
-    end("error", errorText(err));
+    fail(err);
   }
 }
 
@@ -154,7 +162,7 @@ const handlers: { [K in RequestName]: (r: VehicleRunner, args: Requests[K]["args
         const reason = a.mode === "continue" ? "breakpoint" : "step";
         if (settle(r.resume(a.mode), reason)) resumeTicking();
       } catch (err) {
-        end("error", errorText(err));
+        fail(err);
       }
     });
   },

@@ -219,19 +219,15 @@ So that scripts written for LifeBoatAPI's simulator run, PhySim provides a globa
 
 `PhySim: Run` (F6) starts the script as a VSCode debug session, with:
 
-- Line breakpoints (click left of the line numbers). Breakpoints added or removed while running take effect immediately
-- Step into / step over / step out
+- Line breakpoints (click left of the line numbers). Breakpoints added or removed while running take effect immediately. One on a blank or comment line moves to the first line after it that holds code
+- Step into / step over / step out. A step past the end of `onTick` or `onDraw` stops at the first line of the next function that runs (the next tick's `onTick`, for example)
+- Pause, which stops at the first line of the script that runs in the next tick
 - The call stack
 - Locals and upvalues, and table expansion (up to the first 2000 entries of one table)
 - Watch expressions, and values on hover
 
-While stopped at a breakpoint, ticks and monitor drawing stop too.
+While stopped, ticks and monitor drawing stop too.
 The panel stays usable and its changes reach the script from the next tick. The panel's Simulate runs separately from the script, so it keeps going while the script is stopped.
-
-Limitations:
-
-- There is no pause button. The engine can only stop at a breakpoint or a step. Put a breakpoint where you want to stop.
-- A step that runs off the end of `onTick` or `onDraw` finishes the tick and the script runs on. To stop in the next tick, set a breakpoint.
 
 `PhySim: Run Without Debugging` ignores breakpoints.
 
@@ -468,7 +464,7 @@ Notes:
 
 - Closing the panel returns the script to ×1 and sets every sensor value to 0.
 - A script whose tick takes longer than real time runs slower than the selected speed. PhySim catches up by at most 4 ticks in a row and drops any delay beyond that.
-- The panel has no pause or single-step. To stop and inspect the script, use the debugger's breakpoints and stepping.
+- The panel has no pause or single-step. To stop and inspect the script, use the debugger's pause, breakpoints and stepping.
 
 ## CSV logging
 
@@ -655,7 +651,7 @@ Monitor touches do not reach the microcontroller
 
 A breakpoint is not hit
 - Check that you did not run with `PhySim: Run Without Debugging`.
-- There is no pause button. Put a breakpoint on the line where you want to stop.
+- A breakpoint that stays a grey circle shows the reason on hover: there is no code on or after its line, the file cannot be read, the file has a syntax error, or the script was run with `PhySim: Run Without Debugging`.
 
 The build is over 8192 characters
 - Check that `physim.build.minify` is `true`.
@@ -664,7 +660,6 @@ The build is over 8192 characters
 ## Known limitations
 
 - Behaviour in VSCode on Windows and Linux has not been checked yet
-- The debugger has no pause, and a step past the end of a tick does not stop
 - Operations on the sensor cannot be automated from a script
 - Only one script can run at a time
 - The panel does not show composite outputs or properties

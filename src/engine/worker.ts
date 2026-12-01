@@ -80,12 +80,12 @@ function postFrames(): void {
 /**
  * What to do after start/tick/resume returned. True when ticking may go on.
  */
-function settle(outcome: "completed" | "suspended", reason: "breakpoint" | "step"): boolean {
+function settle(outcome: "completed" | "suspended"): boolean {
   if (!runner) return false;
   postFrames();
   if (outcome === "suspended") {
     stopTimer();
-    post({ type: "stopped", reason });
+    post({ type: "stopped", reason: runner.lastStopReason() });
     return false;
   }
   if (runner.state === "exited") {
@@ -106,7 +106,7 @@ function loop(): void {
     while (owed >= TICK_MS && steps < MAX_CATCH_UP) {
       owed -= TICK_MS;
       steps++;
-      if (!settle(runner.tick(), "breakpoint")) return;
+      if (!settle(runner.tick())) return;
     }
   } catch (err) {
     fail(err);
@@ -136,7 +136,7 @@ async function start(msg: Extract<ToWorker, { type: "start" }>): Promise<void> {
     });
     runner.setPhysState(options.phys);
     runner.setTickRate(TICKS_PER_SEC * timeScale);
-    runner.setBreakpoints(options.breakpoints);
+    post({ type: "breakpoints", resolved: runner.setBreakpoints(options.breakpoints) });
     // Before the script's top level runs, so its first tick sees them.
     const queued = early ?? [];
     early = null;
@@ -144,7 +144,7 @@ async function start(msg: Extract<ToWorker, { type: "start" }>): Promise<void> {
     post({ type: "screens", screens: runner.screenList() });
     const outcome = runner.start();
     post({ type: "started", files: runner.loadedFiles() });
-    if (settle(outcome, "breakpoint")) resumeTicking();
+    if (settle(outcome)) resumeTicking();
   } catch (err) {
     early = null;
     fail(err);
@@ -159,13 +159,13 @@ const handlers: { [K in RequestName]: (r: VehicleRunner, args: Requests[K]["args
     // request's answer. A Lua error raised while resuming ends the run instead.
     queueMicrotask(() => {
       try {
-        const reason = a.mode === "continue" ? "breakpoint" : "step";
-        if (settle(r.resume(a.mode), reason)) resumeTicking();
+        if (settle(r.resume(a.mode))) resumeTicking();
       } catch (err) {
         fail(err);
       }
     });
   },
+  pause: r => r.requestPause(),
   stack: r => r.stack(),
   locals: (r, a) => r.locals(a.level),
   upvalues: (r, a) => r.upvalues(a.level),

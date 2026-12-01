@@ -22,7 +22,7 @@ import { PhysState, ZERO_STATE, TICKS_PER_SEC } from "./physState";
 import { PRELUDE_CHUNK, PRELUDE_SOURCE, PRELUDE_TICK } from "./prelude";
 import { ScreenRegistry, ScreenInfo, ScreenRequest, TouchState } from "./screens";
 import { ControlBoard, ControlsInfo } from "./controls";
-import { SourceRoots, chunkName } from "./sourceRoots";
+import { SourceRoots, chunkName, chunkFile } from "./sourceRoots";
 
 /** Root tables the prelude reads. Both are reserved names in a user script. */
 const CONTROL_NAMESPACE = "__physim";
@@ -104,6 +104,19 @@ export const IO_CHANNELS = 32;
 
 export type RunnerState = "ready" | "suspended" | "exited" | "failed" | "disposed";
 
+/** Why the runner is suspended. */
+export type StopReason = "breakpoint" | "step" | "pause";
+
+/**
+ * A breakpoint as the engine will hold it: moved to the first line on or after
+ * the requested one that holds code, or not bound at all (with why).
+ */
+export interface ResolvedBreakpoint {
+  verified: boolean;
+  line: number;
+  message?: string;
+}
+
 interface Phase {
   run(): Outcome;
   /** After the phase completed (or was missing) — never while it is suspended. */
@@ -145,6 +158,13 @@ export class VehicleRunner {
   /** Latest frame per monitor, kept to tell a changed frame from a repeat. */
   private lastFrames = new Map<number, ScreenFrame>();
   private freshFrames = new Map<number, ScreenFrame>();
+  /** A step or pause asked for and not yet stopped at; it names the next stop. */
+  private pending: "step" | "pause" | null = null;
+  private stopReason: StopReason = "breakpoint";
+  /** The tick in which a step or pause began walking through the prelude, until it reaches the user's code. */
+  private preludeWalkTick: number | null = null;
+  /** Per chunk, the lines that hold code, or why there are none to know. */
+  private breakable = new Map<string, number[] | string>();
 
   constructor(engine: LuaEngine, private readonly opts: RunnerOptions) {
     this.roots = new SourceRoots(opts.roots, opts.files);
@@ -321,27 +341,39 @@ export class VehicleRunner {
     return this.drain();
   }
 
-  /** Continue from a breakpoint or step. */
+  /**
+   * Continue from a breakpoint, step or pause. A step that runs off the end of
+   * a callback stops at the first line of the next one that runs — later in
+   * the same tick, or in the next tick (which runs when the caller ticks).
+   */
   resume(mode: StepMode = "continue"): "completed" | "suspended" {
     this.requireState("suspended");
+    this.pending = mode === "continue" ? null : "step";
+    this.preludeWalkTick = null;
     let outcome: Outcome;
     try {
-      // The simulator object's functions live in the prelude. A step into one
-      // of them would stop inside a chunk with no file; step on through it, as
-      // a step into the engine's own function would.
-      const depth = mode === "into" ? this.vm.stack().length : 0;
-      outcome = this.vm.resume(mode);
-      for (let i = 0; mode === "into" && outcome === "suspended" && i < 64; i++) {
-        const frames = this.vm.stack();
-        if (frames.length <= depth || frames[0].source !== PRELUDE_CHUNK) break;
-        outcome = this.vm.resume("into");
-      }
+      outcome = this.vm.resume(mode, { carryToNextEntry: true });
     } catch (err) {
       this.fail();
       throw err;
     }
     return this.drain(outcome);
   }
+
+  /**
+   * Stop at the next line of the user's code that runs: the start of the next
+   * tick, as a tick is never running while this can be called. Nothing to do
+   * while already suspended, or once the run is over.
+   */
+  requestPause(): void {
+    if (this.status !== "ready") return;
+    this.vm.requestPause();
+    this.pending = "pause";
+    this.preludeWalkTick = null;
+  }
+
+  /** Why the runner is suspended. */
+  lastStopReason(): StopReason { return this.stopReason; }
 
   /**
    * Frames that changed since the last call. A monitor whose picture is the
@@ -358,7 +390,20 @@ export class VehicleRunner {
 
   // --- Debugger -------------------------------------------------------------
 
-  setBreakpoints(points: readonly Breakpoint[]): void { this.vm.setBreakpoints(points); }
+  /**
+   * Bind breakpoints, each moved to the first line on or after it that holds
+   * code (as the engine compiles the file on disk). The answer has one entry
+   * per point, in order; points that land on the same line bind once.
+   */
+  setBreakpoints(points: readonly Breakpoint[]): ResolvedBreakpoint[] {
+    const resolved = points.map(p => this.resolveBreakpoint(p));
+    const bound = new Map<string, Breakpoint>();
+    points.forEach((p, i) => {
+      if (resolved[i].verified) bound.set(`${resolved[i].line} ${p.source}`, { source: p.source, line: resolved[i].line });
+    });
+    this.vm.setBreakpoints(Array.from(bound.values()));
+    return resolved;
+  }
   stack(): StackFrame[] { this.requireState("suspended"); return this.vm.stack(); }
   locals(level?: number): Variable[] { this.requireState("suspended"); return this.vm.locals(level); }
   upvalues(level?: number): Variable[] { this.requireState("suspended"); return this.vm.upvalues(level); }
@@ -395,6 +440,58 @@ export class VehicleRunner {
     if (this.status !== expected) throw new Error(`the runner is ${this.status}, not ${expected}`);
   }
 
+  private resolveBreakpoint(point: Breakpoint): ResolvedBreakpoint {
+    const lines = this.codeLines(point.source);
+    if (typeof lines === "string") return { verified: false, line: point.line, message: lines };
+    const line = lines.find(l => l >= point.line);
+    return line === undefined
+      ? { verified: false, line: point.line, message: "There is no code on or after this line." }
+      : { verified: true, line };
+  }
+
+  private codeLines(chunk: string): number[] | string {
+    let lines = this.breakable.get(chunk);
+    if (lines === undefined) {
+      const file = chunkFile(chunk);
+      if (file === null || !this.opts.files.isFile(file)) lines = "The file could not be read.";
+      else {
+        try { lines = this.vm.breakableLines(this.opts.files.read(file), chunk); }
+        catch (err) { lines = err instanceof Error ? err.message : String(err); }
+      }
+      this.breakable.set(chunk, lines);
+    }
+    return lines;
+  }
+
+  /**
+   * A stop outside the user's files is not where they can look: inside the
+   * prelude (a step into a simulator: call; a step carried past the end of a
+   * callback, or a pause, which stop at the next callback's first line, and
+   * every tick begins with the prelude's) or in the engine's own Lua (its
+   * require loader, on a step into a require line). Step on into their code.
+   * When a whole tick goes by without reaching it (a script with no
+   * callbacks), drop the step.
+   */
+  private leavePrelude(outcome: Outcome): Outcome {
+    while (outcome === "suspended" && !this.inUserCode()) {
+      if (this.preludeWalkTick !== null && this.preludeWalkTick < this.ticks) {
+        this.pending = null;
+        this.preludeWalkTick = null;
+        outcome = this.vm.resume("continue");
+      } else {
+        this.preludeWalkTick ??= this.ticks;
+        outcome = this.vm.resume("into", { carryToNextEntry: true });
+      }
+    }
+    if (outcome === "suspended") this.preludeWalkTick = null;
+    return outcome;
+  }
+
+  private inUserCode(): boolean {
+    const top = this.vm.stack()[0];
+    return top === undefined || chunkFile(top.source) !== null;
+  }
+
   private fail(): void {
     this.queue = [];
     this.status = "failed";
@@ -409,10 +506,12 @@ export class VehicleRunner {
       let outcome = resumed;
       while (this.queue.length > 0) {
         const phase = this.queue[0];
-        const result = outcome ?? phase.run();
+        const result = this.leavePrelude(outcome ?? phase.run());
         outcome = undefined;
         if (result === "suspended") {
           this.status = "suspended";
+          this.stopReason = this.pending ?? "breakpoint";
+          this.pending = null;
           return "suspended";
         }
         this.queue.shift();

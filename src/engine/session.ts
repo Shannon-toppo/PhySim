@@ -10,7 +10,7 @@ import { Worker } from "worker_threads";
 import * as path from "path";
 import type { FromWorker, ToWorker, Requests, RequestName, StartOptions } from "./protocol";
 import type { PhysState } from "./physState";
-import type { LogLine, ScreenFrame } from "./runner";
+import type { LogLine, ScreenFrame, ResolvedBreakpoint, StopReason } from "./runner";
 import type { ScreenInfo, ScreenRequest, TouchState } from "./screens";
 import type { ControlsInfo } from "./controls";
 import { placeOf, type ErrorPlace } from "./scriptError";
@@ -21,7 +21,9 @@ export interface SessionEvents {
   frames?(frames: ScreenFrame[]): void;
   controls?(controls: ControlsInfo): void;
   log?(line: LogLine): void;
-  stopped?(reason: "breakpoint" | "step"): void;
+  stopped?(reason: StopReason): void;
+  /** Where the breakpoints the run started with bound. */
+  breakpoints?(resolved: ResolvedBreakpoint[]): void;
   continued?(): void;
   /** The run is over. `crash` is the worker itself dying, as opposed to a Lua error. */
   ended?(reason: "error" | "exit" | "crash", message?: string, where?: ErrorPlace): void;
@@ -91,6 +93,7 @@ export class EngineSession {
     if (this.over) return;
     switch (msg.type) {
       case "started": this.events.started?.(msg.files); return;
+      case "breakpoints": this.events.breakpoints?.(msg.resolved); return;
       case "screens": this.screens = msg.screens; this.events.screens?.(msg.screens); return;
       case "frames": this.events.frames?.(msg.frames); return;
       case "controls": this.events.controls?.(msg.controls); return;

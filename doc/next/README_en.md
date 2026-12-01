@@ -173,7 +173,7 @@ The script runs in Storm Lua Engine's extended environment: the game's API (`inp
 plus `print`, `pcall` and `require`. Output from `print` and `debug.log` goes to the Debug Console,
 where clicking a line takes you to the call that wrote it.
 
-As in the game, call the `input` and `output` functions only inside `onTick` and the `screen` functions only inside `onDraw`. Calling `input.getNumber` inside `onDraw` stops the script with the game's own error, `attempting to use input function outside onTick`. Keep what the picture needs in variables set in `onTick`.
+As in the game, call the `input` and `output` functions only inside `onTick` and the `screen` functions only inside `onDraw`. Calling `input.getNumber` inside `onDraw` stops the script with the game's own error, `attempting to use input function outside onTick`. Calling them at the top level of the script, outside any function, is an error too. Keep what the picture needs in variables set in `onTick`.
 
 A Lua error stops the script. The error appears in the Debug Console and as a notification,
 and the monitors keep the picture they had when it stopped. The run also ends when the script calls `simulator:exit()`.
@@ -549,7 +549,7 @@ Colours are shown as passed to `screen.setColor`. Translucent colours are blende
 
 Not reproduced:
 
-- `screen.drawMap` draws no terrain, as there is no map data. It fills with the ocean colour (the one set with `screen.setMapColorOcean`, blue by default). `map.screenToMap` / `map.mapToScreen` use the same formulas as LifeBoatAPI's simulator and round the result down to whole numbers
+- `screen.drawMap` draws no terrain, as there is no map data. It fills with the ocean colour (the one set with `screen.setMapColorOcean`, blue by default). `map.screenToMap` / `map.mapToScreen` are computed by Storm Lua Engine. Unlike LifeBoatAPI's simulator, they do not round the result down to whole numbers
 - Primary touch only (alt touch values are always 0)
 - Portrait monitors have not been checked against the game yet
 - Characters outside ASCII are drawn as an empty box
@@ -726,7 +726,7 @@ PhySim bundles the following software.
 | Software | Purpose | License |
 |----------|---------|---------|
 | [three.js](https://threejs.org/) r160 (`three.module.js`, `OrbitControls`, `TransformControls`) | The panel's 3D view and gizmo | MIT License — Copyright © 2010-2023 three.js authors |
-| [Storm Lua Engine](https://www.npmjs.com/package/@stormcat-works/storm-lua-engine) 0.4.1 (`@stormcat-works/storm-lua-engine`) | Running the script, drawing the monitors, the debugger and the build | MIT License — Copyright (c) 2026 Stormcat-Works contributors |
+| [Storm Lua Engine](https://www.npmjs.com/package/@stormcat-works/storm-lua-engine) 0.5.1 (`@stormcat-works/storm-lua-engine`) | Running the script, drawing the monitors, the debugger and the build | MIT License — Copyright (c) 2026 Stormcat-Works contributors |
 
 The full license text of Storm Lua Engine, and the licenses of the components it contains, are bundled in the extension under
 `node_modules/@stormcat-works/storm-lua-engine/`.

@@ -34,6 +34,16 @@ const DEFAULT_SCREEN: ScreenRequest = { number: 1, size: "3x3", poweredOn: true,
 /** What screen.drawMap fills with until the script picks an ocean colour. */
 const DEFAULT_OCEAN: readonly [number, number, number, number] = [20, 40, 90, 255];
 
+/**
+ * Instructions one entry point (the top level, a tick phase, onDraw) may run.
+ * The engine's own default was this up to 0.5.0 and is unlimited from 0.5.1,
+ * which would leave an endless loop to its 1001 ms wall-clock limit: a second
+ * of a frozen run each time, and an outcome that depends on how fast the
+ * machine is. Counting instructions stops it at once, and at the same place
+ * on every machine, which the AI tools' "same calls, same pixels" rests on.
+ */
+export const DEFAULT_INSTRUCTION_BUDGET = 1_000_000;
+
 export interface RunnerFiles {
   isFile(file: string): boolean;
   read(file: string): Uint8Array;
@@ -75,7 +85,7 @@ export interface RunnerOptions {
   sliders?: Iterable<readonly [number, number]>;
   /** The script read a button, toggle or slider it had not read before. */
   onControls?: (controls: ControlsInfo) => void;
-  /** Per-entry-point limits; the engine's defaults when omitted. */
+  /** Per-entry-point limits. The budget defaults to DEFAULT_INSTRUCTION_BUDGET, memory to the engine's default. */
   instructionBudget?: number;
   memoryBytes?: number;
 }
@@ -158,7 +168,7 @@ export class VehicleRunner {
       // exist only there, and LifeBoatAPI's sandbox offered the first two.
       environment: "extended",
       controlNamespace: CONTROL_NAMESPACE,
-      instructionBudget: opts.instructionBudget,
+      instructionBudget: opts.instructionBudget ?? DEFAULT_INSTRUCTION_BUDGET,
       memoryBytes: opts.memoryBytes,
       properties: opts.properties,
       requireLoader: name => this.loadModule(name),
@@ -318,9 +328,9 @@ export class VehicleRunner {
     this.requireState("suspended");
     let outcome: Outcome;
     try {
-      // The prelude wraps input.* / output.* / screen.* (the phase guard). A
-      // step into one of them would stop inside that wrapper, a chunk with no
-      // file; step on through it, as a step into the engine's own function would.
+      // The simulator object's functions live in the prelude. A step into one
+      // of them would stop inside a chunk with no file; step on through it, as
+      // a step into the engine's own function would.
       const depth = mode === "into" ? this.vm.stack().length : 0;
       outcome = this.vm.resume(mode);
       for (let i = 0; mode === "into" && outcome === "suspended" && i < 64; i++) {

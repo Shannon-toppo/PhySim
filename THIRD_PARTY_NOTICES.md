@@ -74,7 +74,7 @@ THE SOFTWARE.
 
 ## Storm Lua Engine
 
-- Project: Storm Lua Engine 0.4.1, by the Stormcat-Works contributors
+- Project: Storm Lua Engine 0.5.1, by the Stormcat-Works contributors
   (https://github.com/Stormcat-Works/storm-lua-engine)
 - Used in: `node_modules/@stormcat-works/storm-lua-engine/`, bundled as published on npm.
 - License: MIT License. The full text is in that directory's `LICENSE`, and the licenses

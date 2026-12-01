@@ -9,6 +9,7 @@ import { readFileSync, statSync } from "fs";
 import { loadEngine } from "./loadEngine";
 import { VehicleRunner } from "./runner";
 import { sanitizeTimeScale, TICKS_PER_SEC } from "./physState";
+import { describeError } from "./scriptError";
 import type { FromWorker, ToWorker, Requests, RequestName } from "./protocol";
 
 if (!parentPort) throw new Error("engine/worker must be started as a worker thread");
@@ -38,6 +39,13 @@ let lastTime = 0;
 
 function post(msg: FromWorker): void { port.postMessage(msg); }
 
+function fail(err: unknown): void {
+  const error = describeError(err);
+  stopTimer();
+  postFrames();
+  post({ type: "ended", reason: "error", message: error.message, error });
+}
+
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
@@ -58,10 +66,10 @@ function resumeTicking(): void {
   schedule(TICK_MS / timeScale);
 }
 
-function end(reason: "error" | "exit", message?: string): void {
+function exited(): void {
   stopTimer();
   postFrames();
-  post({ type: "ended", reason, message });
+  post({ type: "ended", reason: "exit" });
 }
 
 function postFrames(): void {
@@ -72,16 +80,16 @@ function postFrames(): void {
 /**
  * What to do after start/tick/resume returned. True when ticking may go on.
  */
-function settle(outcome: "completed" | "suspended", reason: "breakpoint" | "step"): boolean {
+function settle(outcome: "completed" | "suspended"): boolean {
   if (!runner) return false;
   postFrames();
   if (outcome === "suspended") {
     stopTimer();
-    post({ type: "stopped", reason });
+    post({ type: "stopped", reason: runner.lastStopReason() });
     return false;
   }
   if (runner.state === "exited") {
-    end("exit");
+    exited();
     return false;
   }
   return true;
@@ -98,10 +106,10 @@ function loop(): void {
     while (owed >= TICK_MS && steps < MAX_CATCH_UP) {
       owed -= TICK_MS;
       steps++;
-      if (!settle(runner.tick(), "breakpoint")) return;
+      if (!settle(runner.tick())) return;
     }
   } catch (err) {
-    end("error", errorText(err));
+    fail(err);
     return;
   }
   if (owed >= TICK_MS) owed = 0;
@@ -128,7 +136,7 @@ async function start(msg: Extract<ToWorker, { type: "start" }>): Promise<void> {
     });
     runner.setPhysState(options.phys);
     runner.setTickRate(TICKS_PER_SEC * timeScale);
-    runner.setBreakpoints(options.breakpoints);
+    post({ type: "breakpoints", resolved: runner.setBreakpoints(options.breakpoints) });
     // Before the script's top level runs, so its first tick sees them.
     const queued = early ?? [];
     early = null;
@@ -136,10 +144,10 @@ async function start(msg: Extract<ToWorker, { type: "start" }>): Promise<void> {
     post({ type: "screens", screens: runner.screenList() });
     const outcome = runner.start();
     post({ type: "started", files: runner.loadedFiles() });
-    if (settle(outcome, "breakpoint")) resumeTicking();
+    if (settle(outcome)) resumeTicking();
   } catch (err) {
     early = null;
-    end("error", errorText(err));
+    fail(err);
   }
 }
 
@@ -151,13 +159,13 @@ const handlers: { [K in RequestName]: (r: VehicleRunner, args: Requests[K]["args
     // request's answer. A Lua error raised while resuming ends the run instead.
     queueMicrotask(() => {
       try {
-        const reason = a.mode === "continue" ? "breakpoint" : "step";
-        if (settle(r.resume(a.mode), reason)) resumeTicking();
+        if (settle(r.resume(a.mode))) resumeTicking();
       } catch (err) {
-        end("error", errorText(err));
+        fail(err);
       }
     });
   },
+  pause: r => r.requestPause(),
   stack: r => r.stack(),
   locals: (r, a) => r.locals(a.level),
   upvalues: (r, a) => r.upvalues(a.level),

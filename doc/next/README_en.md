@@ -175,7 +175,7 @@ where clicking a line takes you to the call that wrote it.
 
 As in the game, call the `input` and `output` functions only inside `onTick` and the `screen` functions only inside `onDraw`. Calling `input.getNumber` inside `onDraw` stops the script with the game's own error, `attempting to use input function outside onTick`. Calling them at the top level of the script, outside any function, is an error too. Keep what the picture needs in variables set in `onTick`.
 
-A Lua error stops the script. The error appears in the Debug Console and as a notification,
+A Lua error stops the script. The error appears in the Debug Console, where clicking it takes you to the line, and as a notification,
 and the monitors keep the picture they had when it stopped. The run also ends when the script calls `simulator:exit()`.
 
 One script runs at a time. Running another file while one is running stops the first.
@@ -219,19 +219,15 @@ So that scripts written for LifeBoatAPI's simulator run, PhySim provides a globa
 
 `PhySim: Run` (F6) starts the script as a VSCode debug session, with:
 
-- Line breakpoints (click left of the line numbers). Breakpoints added or removed while running take effect immediately
-- Step into / step over / step out
+- Line breakpoints (click left of the line numbers). Breakpoints added or removed while running take effect immediately. One on a blank or comment line moves to the first line after it that holds code
+- Step into / step over / step out. A step past the end of `onTick` or `onDraw` stops at the first line of the next function that runs (the next tick's `onTick`, for example)
+- Pause, which stops at the first line of the script that runs in the next tick
 - The call stack
 - Locals and upvalues, and table expansion (up to the first 2000 entries of one table)
 - Watch expressions, and values on hover
 
-While stopped at a breakpoint, ticks and monitor drawing stop too.
+While stopped, ticks and monitor drawing stop too.
 The panel stays usable and its changes reach the script from the next tick. The panel's Simulate runs separately from the script, so it keeps going while the script is stopped.
-
-Limitations:
-
-- There is no pause button. The engine can only stop at a breakpoint or a step. Put a breakpoint where you want to stop.
-- A step that runs off the end of `onTick` or `onDraw` finishes the tick and the script runs on. To stop in the next tick, set a breakpoint.
 
 `PhySim: Run Without Debugging` ignores breakpoints.
 
@@ -300,7 +296,7 @@ The server reads `physim.libraryPaths` from the workspace's `.vscode/settings.js
 |------|--------------|
 | `start_script` | Loads a Lua file and runs its top level. Takes the monitor layout and initial property values |
 | `stop_script` | Stops the run |
-| `get_status` | Run status, tick count, the Lua error, pose, monitors, held inputs, snapshots |
+| `get_status` | Run status, tick count, the Lua error (with its kind, file and line), pose, monitors, held inputs, snapshots |
 | `set_pose` | Sets position, rotation, velocity and angular velocity |
 | `step` | Runs a number of ticks. With `motion` set to `integrate` the position moves by the same math as the panel's Simulate |
 | `play_scenario` | Replays a panel CSV log, one row per tick |
@@ -468,7 +464,7 @@ Notes:
 
 - Closing the panel returns the script to ×1 and sets every sensor value to 0.
 - A script whose tick takes longer than real time runs slower than the selected speed. PhySim catches up by at most 4 ticks in a row and drops any delay beyond that.
-- The panel has no pause or single-step. To stop and inspect the script, use the debugger's breakpoints and stepping.
+- The panel has no pause or single-step. To stop and inspect the script, use the debugger's pause, breakpoints and stepping.
 
 ## CSV logging
 
@@ -655,7 +651,7 @@ Monitor touches do not reach the microcontroller
 
 A breakpoint is not hit
 - Check that you did not run with `PhySim: Run Without Debugging`.
-- There is no pause button. Put a breakpoint on the line where you want to stop.
+- A breakpoint that stays a grey circle shows the reason on hover: there is no code on or after its line, the file cannot be read, the file has a syntax error, or the script was run with `PhySim: Run Without Debugging`.
 
 The build is over 8192 characters
 - Check that `physim.build.minify` is `true`.
@@ -664,7 +660,6 @@ The build is over 8192 characters
 ## Known limitations
 
 - Behaviour in VSCode on Windows and Linux has not been checked yet
-- The debugger has no pause, and a step past the end of a tick does not stop
 - Operations on the sensor cannot be automated from a script
 - Only one script can run at a time
 - The panel does not show composite outputs or properties

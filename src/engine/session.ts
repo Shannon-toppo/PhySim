@@ -10,9 +10,10 @@ import { Worker } from "worker_threads";
 import * as path from "path";
 import type { FromWorker, ToWorker, Requests, RequestName, StartOptions } from "./protocol";
 import type { PhysState } from "./physState";
-import type { LogLine, ScreenFrame } from "./runner";
+import type { LogLine, ScreenFrame, ResolvedBreakpoint, StopReason } from "./runner";
 import type { ScreenInfo, ScreenRequest, TouchState } from "./screens";
 import type { ControlsInfo } from "./controls";
+import { placeOf, type ErrorPlace } from "./scriptError";
 
 export interface SessionEvents {
   started?(files: string[]): void;
@@ -20,10 +21,12 @@ export interface SessionEvents {
   frames?(frames: ScreenFrame[]): void;
   controls?(controls: ControlsInfo): void;
   log?(line: LogLine): void;
-  stopped?(reason: "breakpoint" | "step"): void;
+  stopped?(reason: StopReason): void;
+  /** Where the breakpoints the run started with bound. */
+  breakpoints?(resolved: ResolvedBreakpoint[]): void;
   continued?(): void;
   /** The run is over. `crash` is the worker itself dying, as opposed to a Lua error. */
-  ended?(reason: "error" | "exit" | "crash", message?: string): void;
+  ended?(reason: "error" | "exit" | "crash", message?: string, where?: ErrorPlace): void;
 }
 
 interface Pending {
@@ -90,13 +93,14 @@ export class EngineSession {
     if (this.over) return;
     switch (msg.type) {
       case "started": this.events.started?.(msg.files); return;
+      case "breakpoints": this.events.breakpoints?.(msg.resolved); return;
       case "screens": this.screens = msg.screens; this.events.screens?.(msg.screens); return;
       case "frames": this.events.frames?.(msg.frames); return;
       case "controls": this.events.controls?.(msg.controls); return;
       case "log": this.events.log?.(msg.line); return;
       case "stopped": this.events.stopped?.(msg.reason); return;
       case "continued": this.events.continued?.(); return;
-      case "ended": this.finish(msg.reason, msg.message); return;
+      case "ended": this.finish(msg.reason, msg.message, placeOf(msg.error)); return;
       case "response": {
         const p = this.pending.get(msg.id);
         if (!p) return;
@@ -107,12 +111,12 @@ export class EngineSession {
     }
   }
 
-  private finish(reason: "error" | "exit" | "crash", message?: string): void {
+  private finish(reason: "error" | "exit" | "crash", message?: string, where?: ErrorPlace): void {
     if (this.over) return;
     this.over = true;
     this.rejectPending(message ?? "the script ended");
     void this.worker.terminate();
-    this.events.ended?.(reason, message);
+    this.events.ended?.(reason, message, where);
   }
 
   private rejectPending(why: string): void {

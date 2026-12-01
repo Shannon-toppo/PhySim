@@ -9,8 +9,9 @@
 
 import type { Breakpoint } from "@stormcat-works/storm-lua-engine" with { "resolution-mode": "import" };
 import { EngineSession } from "./engine/session";
+import type { ErrorPlace } from "./engine/scriptError";
 import { PhysState, ZERO_STATE, sanitizeTimeScale } from "./engine/physState";
-import type { LogLine, ScreenFrame } from "./engine/runner";
+import type { LogLine, ScreenFrame, ResolvedBreakpoint, StopReason } from "./engine/runner";
 import { ScreenInfo, ScreenRequest, TouchState, sanitizeScreenRequest } from "./engine/screens";
 import { ControlsInfo, NO_CONTROLS, controlNumber, sliderValue } from "./engine/controls";
 
@@ -57,8 +58,10 @@ export class Simulation {
   /** The script's top level finished and ticking began. */
   onStarted: ((entry: string, files: string[]) => void) | null = null;
   /** The run is over. Not fired for a run replaced by the next start(). */
-  onEnded: ((reason: EndReason, message?: string) => void) | null = null;
-  onStopped: ((reason: "breakpoint" | "step") => void) | null = null;
+  onEnded: ((reason: EndReason, message?: string, where?: ErrorPlace) => void) | null = null;
+  onStopped: ((reason: StopReason) => void) | null = null;
+  /** Where the breakpoints a run started with bound (before its top level ran). */
+  onBreakpoints: ((resolved: ResolvedBreakpoint[]) => void) | null = null;
   onContinued: (() => void) | null = null;
 
   isRunning(): boolean { return this.session !== null; }
@@ -88,6 +91,7 @@ export class Simulation {
         // Each handler checks it still belongs to the current run: a message
         // already in flight from a replaced worker must not repaint the panel.
         started: files => { if (this.session === session) this.onStarted?.(request.entry, files); },
+        breakpoints: resolved => { if (this.session === session) this.onBreakpoints?.(resolved); },
         screens: screens => {
           if (this.session !== session) return;
           this.screens = screens;
@@ -105,14 +109,14 @@ export class Simulation {
         log: line => { if (this.session === session) this.onLog?.(line); },
         stopped: reason => { if (this.session === session) this.onStopped?.(reason); },
         continued: () => { if (this.session === session) this.onContinued?.(); },
-        ended: (reason, message) => {
+        ended: (reason, message, where) => {
           if (this.session !== session) return;
           // The monitors keep their last picture: what the script had drawn
           // when it failed is usually the thing worth looking at.
           this.session = null;
           // Nothing reads the buttons any more; left on screen they would look alive.
           this.setControls(NO_CONTROLS);
-          this.onEnded?.(reason, message);
+          this.onEnded?.(reason, message, where);
         }
       }
     );

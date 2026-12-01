@@ -8,9 +8,10 @@ import type {
   Breakpoint, StepMode, StackFrame, Variable, DebugValue, DebugHandle, TableEntry
 } from "@stormcat-works/storm-lua-engine" with { "resolution-mode": "import" };
 import type { PhysState } from "./physState";
-import type { LogLine, ScreenFrame } from "./runner";
+import type { LogLine, ScreenFrame, ResolvedBreakpoint, StopReason } from "./runner";
 import type { ScreenInfo, ScreenRequest, TouchState } from "./screens";
 import type { ControlsInfo } from "./controls";
+import type { ScriptError } from "./scriptError";
 
 export interface StartOptions {
   /** Absolute path of the script to run. */
@@ -27,7 +28,10 @@ export interface StartOptions {
 
 /** Questions the host asks the worker; each gets exactly one reply. */
 export interface Requests {
-  setBreakpoints: { args: { points: Breakpoint[] }; result: void };
+  /** One answer per point, in order: where it bound, or why it did not. */
+  setBreakpoints: { args: { points: Breakpoint[] }; result: ResolvedBreakpoint[] };
+  /** Stop at the start of the next tick, in the user's code. A no-op while suspended. */
+  pause: { args: Record<string, never>; result: void };
   resume: { args: { mode: StepMode }; result: void };
   stack: { args: Record<string, never>; result: StackFrame[] };
   locals: { args: { level: number }; result: Variable[] };
@@ -63,15 +67,17 @@ export type ToWorker =
 export type FromWorker =
   /** The script's top level ran; ticking has begun. */
   | { type: "started"; files: string[] }
+  /** Where the breakpoints the run started with bound (before its top level ran). */
+  | { type: "breakpoints"; resolved: ResolvedBreakpoint[] }
   | { type: "screens"; screens: ScreenInfo[] }
   | { type: "frames"; frames: ScreenFrame[] }
   /** The buttons and sliders the script reads (it read one it had not before). */
   | { type: "controls"; controls: ControlsInfo }
   | { type: "log"; line: LogLine }
   /** Execution is suspended at a breakpoint or after a step. */
-  | { type: "stopped"; reason: "breakpoint" | "step" }
+  | { type: "stopped"; reason: StopReason }
   | { type: "continued" }
   /** The run is over: a Lua error, or the script called simulator:exit(). */
-  | { type: "ended"; reason: "error" | "exit"; message?: string }
+  | { type: "ended"; reason: "error" | "exit"; message?: string; error?: ScriptError }
   | { type: "response"; id: number; ok: true; result: unknown }
   | { type: "response"; id: number; ok: false; error: string };

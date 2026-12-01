@@ -25,7 +25,7 @@ function run(source, overrides = {}, events = {}) {
       frames: f => { seen.frames.push(...f); wake(); },
       screens: s => { seen.screens.push(s); wake(); },
       stopped: r => { seen.stopped.push(r); wake(); },
-      ended: (reason, message) => { seen.ended = { reason, message }; wake(); },
+      ended: (reason, message, where) => { seen.ended = { reason, message, where }; wake(); },
       ...events
     });
   /** Resolve once `cond()` holds; events re-check it. */
@@ -71,6 +71,8 @@ test("a Lua error ends the run with its message", async t => {
   await until(() => seen.ended);
   assert.equal(seen.ended.reason, "error");
   assert.match(seen.ended.message, /main\.lua:1: boom/);
+  assert.equal(seen.ended.where.line, 1);
+  assert.match(seen.ended.where.file, /main\.lua$/);
   assert.equal(session.isRunning(), false);
   await assert.rejects(session.request("io", {}), /not running/);
 });

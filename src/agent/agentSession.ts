@@ -16,6 +16,7 @@ import { PhysState, ZERO_STATE } from "../engine/physState";
 import { VehicleRunner, RunnerFiles, PropertyInput } from "../engine/runner";
 import { ScreenInfo, ScreenRequest, TouchState, NO_TOUCH } from "../engine/screens";
 import { chunkFile } from "../engine/sourceRoots";
+import { describeError, ScriptError } from "../engine/scriptError";
 import { ControlsInfo, NO_CONTROLS, MAX_CONTROLS, controlNumber } from "../engine/controls";
 import { Acceleration, NO_ACCELERATION, integrateTick } from "./motion";
 import type { Picture } from "./pixels";
@@ -99,7 +100,7 @@ export class AgentSession {
   private runner: VehicleRunner | null = null;
   private status: RunStatus = "none";
   private entry: string | null = null;
-  private error: string | null = null;
+  private error: ScriptError | null = null;
   private pose: PhysState = ZERO_STATE;
   private logs: AgentLogLine[] = [];
   private logSeq = 0;
@@ -123,7 +124,9 @@ export class AgentSession {
   getStatus(): RunStatus { return this.status; }
   getEntry(): string | null { return this.entry; }
   /** The Lua error that ended the run, with its traceback; null unless failed. */
-  getError(): string | null { return this.error; }
+  getError(): string | null { return this.error?.message ?? null; }
+  /** The same error with its kind and the user's line it points at; null unless failed. */
+  getErrorInfo(): ScriptError | null { return this.error; }
   /** Ticks run since the script started. */
   getTicks(): number { return this.runner ? this.runner.tickCount : this.lastTicks; }
 
@@ -403,7 +406,7 @@ export class AgentSession {
 
   private failed(err: unknown): void {
     this.status = "failed";
-    this.error = err instanceof Error ? err.message : String(err);
+    this.error = describeError(err);
     const runner = this.runner;
     if (!runner) return;
     this.lastScreens = runner.screenList();

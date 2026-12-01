@@ -31,8 +31,9 @@ function client(t, source) {
   });
   sim.onLog = l => session.scriptLog(l);
   sim.onStopped = r => session.scriptStopped(r);
+  sim.onBreakpoints = r => session.breakpointsResolved(r);
   sim.onContinued = () => session.scriptContinued();
-  sim.onEnded = (reason, message) => { if (reason !== "stopped") session.scriptEnded(reason, message); };
+  sim.onEnded = (reason, message, where) => { if (reason !== "stopped") session.scriptEnded(reason, message, where); };
   t.after(() => sim.dispose());
 
   const send = (command, args) => new Promise(resolve => {
@@ -87,7 +88,9 @@ test("formatValue reads like Lua", () => {
 test("breakpoint: stop, stack, scopes, variables, table expansion, evaluate, step, continue", async t => {
   const c = client(t, SCRIPT);
   const set = await c.launch([6]);
-  assert.deepEqual(set.breakpoints, [{ verified: true, line: 6 }]);
+  assert.deepEqual(set.breakpoints.map(b => [b.verified, b.line]), [[false, 6]], "not bound until the run has looked at the file");
+  const bound = await c.event("breakpoint");
+  assert.deepEqual(bound.body, { reason: "changed", breakpoint: { id: set.breakpoints[0].id, verified: true, line: 6 } });
   const stop = await c.event("stopped");
   assert.equal(stop.body.reason, "breakpoint");
   assert.deepEqual((await c.ok("threads")).threads.map(th => th.id), [stop.body.threadId]);
@@ -135,19 +138,46 @@ test("a breakpoint added while running binds; noDebug ignores breakpoints", asyn
   await c.event("stopped");
 
   const quiet = client(t, SCRIPT);
-  await quiet.launch([4], { noDebug: true });
+  const set = await quiet.launch([4], { noDebug: true });
+  assert.match(set.breakpoints[0].message, /ignored when running without debugging/);
   await quiet.event("output");
   assert.equal(quiet.events.some(e => e.event === "stopped"), false);
 });
 
-test("pause is refused; inspection while running fails cleanly", async t => {
+test("breakpoints move to the next line with code, at launch and while running; one past the end stays unverified", async t => {
+  const c = client(t, `n = 0\n\n-- note\nfunction onTick()\n\n  n = n + 1\nend`);
+  const set = await c.launch([20]);
+  const late = await c.event("breakpoint");
+  assert.deepEqual([late.body.breakpoint.id, late.body.breakpoint.verified], [set.breakpoints[0].id, false]);
+  assert.match(late.body.breakpoint.message, /no code/);
+  const running = await c.ok("setBreakpoints", { source: { path: c.program }, breakpoints: [{ line: 5 }, { line: 20 }] });
+  assert.deepEqual(running.breakpoints.map(b => [b.verified, b.line]), [[true, 6], [false, 20]]);
+  const stop = await c.event("stopped");
+  assert.equal(stop.body.reason, "breakpoint");
+  assert.equal((await c.ok("stackTrace", { threadId: 1 })).stackFrames[0].line, 6);
+});
+
+test("pause stops in the next tick; a step off the end of onTick carries into the next tick", async t => {
   const c = client(t, SCRIPT);
   await c.launch([]);
   await c.event("output");
-  const pause = await c.send("pause", { threadId: 1 });
-  assert.equal(pause.success, false);
-  assert.match(pause.message, /breakpoint/);
-  assert.equal((await c.send("stackTrace", { threadId: 1 })).success, false);
+  assert.equal((await c.send("stackTrace", { threadId: 1 })).success, false, "inspection while running fails cleanly");
+  await c.ok("pause", { threadId: 1 });
+  const paused = await c.event("stopped");
+  assert.equal(paused.body.reason, "pause");
+  const first = (await c.ok("stackTrace", { threadId: 1 })).stackFrames[0];
+  assert.equal(first.line, 4, "onTick's first line");
+  const before = Number((await c.ok("evaluate", { expression: "n", frameId: first.id })).result);
+  // Step to the end of onTick and off it: the next stop is the next tick's onTick.
+  let last = paused.index;
+  for (let i = 0; i < 6; i++) {
+    await c.ok("next", { threadId: 1 });
+    last = (await c.event("stopped", last + 1)).index;
+  }
+  const frame = (await c.ok("stackTrace", { threadId: 1 })).stackFrames[0];
+  assert.equal(c.events[last].body.reason, "step");
+  assert.equal(frame.line, 4, "back at onTick's first line, a tick later");
+  assert.equal(Number((await c.ok("evaluate", { expression: "n", frameId: frame.id })).result), before + 1, "one onTick ran in between");
 });
 
 test("a Lua error is written to stderr and terminates the session", async t => {
@@ -156,6 +186,7 @@ test("a Lua error is written to stderr and terminates the session", async t => {
   const term = await c.event("terminated");
   const err = c.events.slice(0, term.index).find(e => e.event === "output" && e.body.category === "stderr");
   assert.match(err.body.output, /main\.lua:1: boom/);
+  assert.deepEqual([err.body.source?.path, err.body.line], [c.program.replace(/^[A-Z]:/, m => m.toLowerCase()), 1], "the Debug Console links to the line");
 });
 
 test("launch without a program fails; disconnect stops the script", async t => {

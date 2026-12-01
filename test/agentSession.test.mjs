@@ -181,6 +181,8 @@ test("an endless loop ends the run through the engine's instruction budget", t =
   const { session } = started(t, "function onTick() while true do end end");
   assert.deepEqual(session.step({ ticks: 5, motion: "hold" }), { ticksRun: 1, stopped: "failed" });
   assert.match(session.getError(), /instruction budget/);
+  assert.equal(session.getErrorInfo().kind, "limit");
+  assert.equal(session.getErrorInfo().line, 1);
 });
 
 test("simulator:exit() ends the step and the run", t => {

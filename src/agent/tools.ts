@@ -204,8 +204,13 @@ function logAnswer(session: AgentSession, since: number, limit: number): Record<
 function runAnswer(session: AgentSession): Record<string, unknown> {
   const status = session.getStatus();
   const out: Record<string, unknown> = { status, tick: session.getTicks() };
-  const error = session.getError();
-  if (error) out.error = error;
+  const error = session.getErrorInfo();
+  if (error) {
+    out.error = error.message;
+    // What stopped it, so a limit is not read as a mistake in the script.
+    out.errorKind = error.kind;
+    if (error.file !== undefined) { out.errorFile = error.file; out.errorLine = error.line; }
+  }
   return out;
 }
 
@@ -280,6 +285,7 @@ export const SERVER_INSTRUCTIONS = [
   "To compare a monitor before and after an edit: save_snapshot, edit, start_script, step the same way, monitor_diff against the snapshot.",
   "Coordinates are Stormworks' left-handed frame: +X east, +Y up, +Z north. Rotations are Euler XYZ in radians. Velocities are per tick (60 ticks = 1 second).",
   "Monitor pixels: x right, y down, origin top-left. Colours are what is visible on the black monitor, as [r, g, b].",
+  "A failed run reports error (the message), errorKind and, when it points into your files, errorFile / errorLine. errorKind is syntax, runtime, limit (1,000,000 instructions for the top level, each onTick and each onDraw, which an endless loop hits; or the memory limit), timeout (one of those ran over a second of wall-clock time) or host (e.g. a require that found no file).",
   "Rules of this simulator: as in the real game, input.* / output.* anywhere but onTick and screen.* anywhere but onDraw (the top level included) stop the script with an error, so call input/output only in onTick, screen only in onDraw, and keep what the picture needs in variables. print / require / the simulator object exist only in the simulator, so build_script rejects them outside a ---@section __LB_SIMULATOR_ONLY__ block."
 ].join(" ");
 

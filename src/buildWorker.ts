@@ -4,16 +4,13 @@
 
 import { parentPort, workerData } from "worker_threads";
 import { readFileSync, statSync } from "fs";
-import * as path from "path";
 import { buildScript, BuildOutcome, BuildRequest } from "./build";
 
-const RUNTIME_WASM = "@stormcat-works/storm-lua-engine/wasm/storm_lua_wasm.wasm";
+const COMPILER_WASM = "@stormcat-works/storm-lua-engine/compiler-wasm/compiler_bg.wasm";
 
 async function main(): Promise<BuildOutcome> {
   const { loadCompiler } = await import("@stormcat-works/storm-lua-engine/compiler");
-  // The package exports the runtime's WASM path but not the compiler's; they
-  // sit in sibling directories of its dist/.
-  const wasm = path.join(path.dirname(require.resolve(RUNTIME_WASM)), "..", "compiler-wasm", "compiler_bg.wasm");
+  const wasm = require.resolve(COMPILER_WASM);
   const compiler = await loadCompiler({ wasmBinary: readFileSync(wasm) });
   return buildScript(compiler, workerData as BuildRequest, {
     isFile: f => { try { return statSync(f).isFile(); } catch { return false; } },

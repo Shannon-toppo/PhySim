@@ -174,7 +174,7 @@ PhySimはスクリプトを1秒に60ティック（シミュレーション速�
 `print`、`pcall`、`require`が使えます。`print`と`debug.log`の出力はデバッグコンソールに出て、
 行をクリックすると呼び出した場所に移動します。
 
-ゲームと同じく、`input`と`output`の関数は`onTick`の中で、`screen`の関数は`onDraw`の中で呼んでください。`onDraw`の中で`input.getNumber`を呼ぶと、ゲームと同じ`attempting to use input function outside onTick`というエラーでスクリプトが止まります。描画に使う値は、`onTick`で変数に入れておきます。
+ゲームと同じく、`input`と`output`の関数は`onTick`の中で、`screen`の関数は`onDraw`の中で呼んでください。`onDraw`の中で`input.getNumber`を呼ぶと、ゲームと同じ`attempting to use input function outside onTick`というエラーでスクリプトが止まります。スクリプトのトップレベル（関数の外）で呼んだときも同じです。描画に使う値は、`onTick`で変数に入れておきます。
 
 Luaのエラーが起きると、スクリプトは止まります。エラーはデバッグコンソールと通知に出ます。
 モニターには止まる直前の絵が残ります。スクリプトが`simulator:exit()`を呼んだときも実行は終わります。
@@ -551,7 +551,7 @@ MonitorsヘッダーのTrue colourは、2.0.0では最初からオンです。�
 
 次の点は再現していません。
 
-- `screen.drawMap`は地図データが無いため地形を描きません。海の色（`screen.setMapColorOcean`で指定した色、未指定なら青）で塗りつぶします。`map.screenToMap` / `map.mapToScreen`はLifeBoatAPIのシミュレーターと同じ式で計算し、結果を整数に切り捨てます
+- `screen.drawMap`は地図データが無いため地形を描きません。海の色（`screen.setMapColorOcean`で指定した色、未指定なら青）で塗りつぶします。`map.screenToMap` / `map.mapToScreen`はStorm Lua Engineが計算します。LifeBoatAPIのシミュレーターと違い、結果を整数に切り捨てません
 - タッチはプライマリのみです（alt側のタッチ値は常に0）
 - 縦置き（Portrait）のモニターは、実機との照合がまだ済んでいません
 - ASCII以外の文字は、枠だけの箱で描きます
@@ -728,7 +728,7 @@ PhySimには次のソフトウェアが同梱されています。
 | ソフトウェア | 用途 | ライセンス |
 |--------------|------|------------|
 | [three.js](https://threejs.org/) r160（`three.module.js`、`OrbitControls`、`TransformControls`） | パネルの3D表示とギズモ | MIT License — Copyright © 2010-2023 three.js authors |
-| [Storm Lua Engine](https://www.npmjs.com/package/@stormcat-works/storm-lua-engine) 0.4.1（`@stormcat-works/storm-lua-engine`） | スクリプトの実行、モニターの描画、デバッガ、ビルド | MIT License — Copyright (c) 2026 Stormcat-Works contributors |
+| [Storm Lua Engine](https://www.npmjs.com/package/@stormcat-works/storm-lua-engine) 0.5.1（`@stormcat-works/storm-lua-engine`） | スクリプトの実行、モニターの描画、デバッガ、ビルド | MIT License — Copyright (c) 2026 Stormcat-Works contributors |
 
 Storm Lua Engineのライセンス全文と、エンジンが含むコンポーネントのライセンスは、拡張機能内の
 `node_modules/@stormcat-works/storm-lua-engine/`に同梱しています。

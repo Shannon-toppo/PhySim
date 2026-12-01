@@ -118,11 +118,26 @@ test("calls in the wrong phase are Lua errors at the caller's line, as in the ga
     /main\.lua:2: attempting to use screen function outside onDraw/);
   assert.throws(() => run(`function onLBSimulatorTick()\n  screen.getHeight()\nend`),
     /main\.lua:2: attempting to use screen function outside onDraw/);
-  // In their own phase they work, and the top level (unmeasured in the game) is left alone.
-  const ok = run(`w = screen.getWidth()\nn = input.getNumber(1)\nfunction onTick() v = input.getNumber(1) output.setNumber(1, w + 1) end\n` +
+  // The top level is neither phase: since engine 0.5.0 both are errors there too.
+  assert.throws(() => run(`n = input.getNumber(1)`, 0),
+    /main\.lua:1: attempting to use input function outside onTick/);
+  assert.throws(() => run(`\nw = screen.getWidth()`, 0),
+    /main\.lua:2: attempting to use screen function outside onDraw/);
+  // In their own phase they work.
+  const ok = run(`function onTick() output.setNumber(1, input.getNumber(1) + 1) end\n` +
     `function onDraw() screen.setColor(255, 255, 255) screen.drawRectF(0, 0, screen.getWidth(), 1) end`, 3);
   assert.equal(ok.state, "ready");
-  assert.equal(ok.readIo().outputNumbers[0], 1, "screen.getWidth() at the top level reads 0, without an error");
+  assert.equal(ok.readIo().outputNumbers[0], 97, "touch default: number 1 is monitor 1's width (96), plus one");
+});
+
+test("an endless loop stops at the instruction budget, not the engine's wall-clock limit", t => {
+  const { runner } = project({ "main.lua": "function onTick() while true do end end" });
+  t.after(() => runner.dispose());
+  runner.start();
+  const started = Date.now();
+  assert.throws(() => runner.tick(), /instruction budget/);
+  assert.ok(Date.now() - started < 500, "stopped by counting, well before the 1001 ms limit");
+  assert.equal(runner.state, "failed");
 });
 
 test("print and debug.log reach onLog with their call site", t => {

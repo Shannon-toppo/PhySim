@@ -804,6 +804,8 @@ body.sidebar-hidden #sidebar {
 
 .axis-label {
   position: absolute;
+  left: 0;
+  top: 0;
   color: #fff;
   font-size: 11px;
   font-family: var(--vscode-font-family, sans-serif);
@@ -813,4 +815,5 @@ body.sidebar-hidden #sidebar {
   border-radius: 2px;
   background: rgba(0,0,0,0.35);
   transform: translate(-50%, -50%);
+  will-change: transform;
 }

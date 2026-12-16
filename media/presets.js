@@ -7,7 +7,7 @@ import {
   presetNameEl, presetListEl, presetSaveBtn, presetLoadBtn, presetDeleteBtn,
   numInputs, SLIDER_KEYS, syncSliderFromNum
 } from "./dom.js";
-import { targetGroup } from "./scene.js";
+import { targetGroup, requestRender } from "./scene.js";
 import { syncInputsFromPose } from "./pose.js";
 import { readState, scheduleSend } from "./messaging.js";
 import { resetTrail } from "./visuals.js";
@@ -56,6 +56,7 @@ export function applyPresetState(s, keepTrail = false) {
   for (const k of SLIDER_KEYS) syncSliderFromNum(k);
   syncInputsFromPose();
   scheduleSend();
+  requestRender();
 }
 
 presetSaveBtn.addEventListener("click", () => {

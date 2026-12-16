@@ -14,10 +14,10 @@
 // floods the buffer.
 
 import * as THREE from "three";
-import { scene, targetGroup } from "./scene.js";
+import { scene, targetGroup, requestRender } from "./scene.js";
 import { readNum, vizTrailEl, vizTrailLenEl, vizTrailClearBtn, vizVelEl } from "./dom.js";
 import {
-  createTrail, clearTrail, setCapacity, pushPoint, trailColorAt,
+  createTrail, clearTrail, setCapacity, pushPoint, fillTrailColors,
   arrowLength, DEFAULT_CAPACITY
 } from "./trail.js";
 
@@ -35,6 +35,8 @@ scene.add(trailLine);
 
 /** @type {THREE.BufferAttribute} */ let posAttr;
 /** @type {THREE.BufferAttribute} */ let colAttr;
+/** Point count the color attribute was last filled for; once full, colors are invariant. */
+let coloredCount = -1;
 
 /** (Re)point the geometry at the current buffer — needed after any resize. */
 function bindTrailAttributes() {
@@ -44,20 +46,18 @@ function bindTrailAttributes() {
   colAttr.setUsage(THREE.DynamicDrawUsage);
   trailGeom.setAttribute("position", posAttr);
   trailGeom.setAttribute("color", colAttr);
+  coloredCount = -1;
   refreshTrailGeometry();
 }
 
-/** Push the buffer's current contents to the GPU and repaint the age fade. */
+/** Push the buffer's current contents to the GPU and repaint the age fade when count changed. */
 function refreshTrailGeometry() {
-  const colors = /** @type {Float32Array} */ (colAttr.array);
-  for (let i = 0; i < trail.count; i++) {
-    const c = trailColorAt(i, trail.count);
-    colors[i * 3]     = c[0];
-    colors[i * 3 + 1] = c[1];
-    colors[i * 3 + 2] = c[2];
+  if (trail.count !== coloredCount) {
+    fillTrailColors(/** @type {Float32Array} */ (colAttr.array), trail.count);
+    colAttr.needsUpdate = true;
+    coloredCount = trail.count;
   }
   posAttr.needsUpdate = true;
-  colAttr.needsUpdate = true;
   trailGeom.setDrawRange(0, trail.count);
 }
 
@@ -72,19 +72,37 @@ arrow.visible = false;
 scene.add(arrow);
 
 const _vel = new THREE.Vector3();
+let arrowPx = NaN, arrowPy = NaN, arrowPz = NaN;
+let arrowVx = NaN, arrowVy = NaN, arrowVz = NaN;
 
 function updateArrow() {
-  if (!vizVelEl.checked) { arrow.visible = false; return; }
-  _vel.set(readNum("vx"), readNum("vy"), readNum("vz"));
+  if (!vizVelEl.checked) {
+    if (arrow.visible) { arrow.visible = false; arrowVx = NaN; }
+    return;
+  }
+  const vx = readNum("vx"), vy = readNum("vy"), vz = readNum("vz");
+  const p = targetGroup.position;
+  if (arrow.visible && vx === arrowVx && vy === arrowVy && vz === arrowVz
+      && p.x === arrowPx && p.y === arrowPy && p.z === arrowPz) {
+    return;
+  }
+  _vel.set(vx, vy, vz);
   const len = arrowLength(_vel.length());
-  if (len === 0) { arrow.visible = false; return; }
-  arrow.position.copy(targetGroup.position);
-  arrow.setDirection(_vel.normalize());
-  // three.js' default head (0.2 x length, 0.2 x that wide) is nearly invisible
-  // at this scale — widen it, and cap the length so a fast target's arrow
-  // doesn't grow a comically large cone.
-  const head = Math.min(0.25 * len, 1);
-  arrow.setLength(len, head, head * 0.4);
+  if (len === 0) {
+    if (arrow.visible) { arrow.visible = false; arrowVx = NaN; }
+    return;
+  }
+  arrow.position.copy(p);
+  if (vx !== arrowVx || vy !== arrowVy || vz !== arrowVz) {
+    arrow.setDirection(_vel.normalize());
+    // three.js' default head (0.2 x length, 0.2 x that wide) is nearly invisible
+    // at this scale — widen it, and cap the length so a fast target's arrow
+    // doesn't grow a comically large cone.
+    const head = Math.min(0.25 * len, 1);
+    arrow.setLength(len, head, head * 0.4);
+  }
+  arrowPx = p.x; arrowPy = p.y; arrowPz = p.z;
+  arrowVx = vx;  arrowVy = vy;  arrowVz = vz;
   arrow.visible = true;
 }
 
@@ -98,6 +116,7 @@ export function resetTrail() {
   refreshTrailGeometry();
   trailDirty = false;
   trailLine.visible = false;
+  requestRender();
 }
 
 /** Record the target's current position. Called once per simulated tick. */
@@ -120,13 +139,14 @@ vizTrailEl.addEventListener("change", () => {
   // Restarting from a clean path is less confusing than resuming with a gap
   // where the trail was switched off.
   if (vizTrailEl.checked) resetTrail();
-  else trailLine.visible = false;
+  else { trailLine.visible = false; requestRender(); }
 });
 vizTrailLenEl.addEventListener("change", () => {
   const n = parseInt(vizTrailLenEl.value, 10);
   if (!Number.isFinite(n)) return;
   setCapacity(trail, n);
   bindTrailAttributes();     // setCapacity reallocates, so rebind
+  requestRender();
 });
 vizTrailClearBtn.addEventListener("click", resetTrail);
-vizVelEl.addEventListener("change", updateArrow);
+vizVelEl.addEventListener("change", () => { updateArrow(); requestRender(); });

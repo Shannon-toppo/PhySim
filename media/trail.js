@@ -111,6 +111,25 @@ export function trailColorAt(i, count) {
   ];
 }
 
+/**
+ * Fill a flat RGB Float32Array with the age gradient for `count` points without
+ * allocating a per-vertex tuple.
+ * @param {Float32Array} out
+ * @param {number} count
+ */
+export function fillTrailColors(out, count) {
+  const r0 = TRAIL_OLD[0], g0 = TRAIL_OLD[1], b0 = TRAIL_OLD[2];
+  const dr = TRAIL_NEW[0] - r0, dg = TRAIL_NEW[1] - g0, db = TRAIL_NEW[2] - b0;
+  const inv = count > 1 ? 1 / (count - 1) : 0;
+  for (let i = 0; i < count; i++) {
+    const f = count > 1 ? i * inv : 1;
+    const o = i * 3;
+    out[o]     = r0 + dr * f;
+    out[o + 1] = g0 + dg * f;
+    out[o + 2] = b0 + db * f;
+  }
+}
+
 // Velocity is in m/tick, so 1.0 is already 60 m/s — a literal 1:1 arrow would
 // dwarf the 20-unit grid. The gain keeps typical speeds inside the scene and
 // the clamp keeps a crawling target's arrow visible without letting a fast

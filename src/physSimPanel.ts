@@ -2,7 +2,7 @@ import * as vscode from "vscode";
 import * as fs from "fs";
 import * as os from "os";
 import { PhysServer, PhysState, ZERO_STATE, sanitizeTimeScale } from "./physServer";
-import { SimStubServer, ScreenRequest, sanitizeScreenRequest } from "./simStubServer";
+import { SimStubServer, DrawCommand, ScreenRequest, sanitizeScreenRequest } from "./simStubServer";
 import { CsvLogger, defaultLogPath } from "./csvLogger";
 import { log } from "./log";
 import { Page, PageValues, substituteTemplate } from "./template";
@@ -135,6 +135,9 @@ export class PhysSimPanelManager {
   private disposables: vscode.Disposable[] = [];
   private csv = new CsvLogger();
   private csvDialogOpen = false;
+  /** Latest unsent frame while a postMessage is already in flight. */
+  private pendingFrame: DrawCommand[] | null = null;
+  private postingFrame = false;
 
   constructor(
     private ctx: vscode.ExtensionContext,
@@ -156,10 +159,12 @@ export class PhysSimPanelManager {
           void this.openMonitorWindow();
           return;
         }
+        this.pendingFrame = null;
         this.screenTarget()?.webview.postMessage({ type: "screenConfig", screens });
       };
       this.stub.onFrame = commands => {
-        this.screenTarget()?.webview.postMessage({ type: "screenFrame", commands });
+        const target = this.screenTarget();
+        if (target) this.postFrame(target, commands);
       };
       ctx.subscriptions.push(vscode.workspace.onDidChangeConfiguration(e => {
         if (!e.affectsConfiguration(MONITOR_WINDOW_SETTING)) return;
@@ -224,6 +229,7 @@ export class PhysSimPanelManager {
       }
     );
     this.monitorPanel = created;
+    this.pendingFrame = null;
     created.webview.html = this.buildHtml(created.webview, "monitors.html", {
       monitorsJs: this.mediaUri(created.webview, "monitors.js")
     });
@@ -235,13 +241,25 @@ export class PhysSimPanelManager {
       if (!msg || typeof (msg as { type?: unknown }).type !== "string") return;
       this.handleMonitorMessage(msg, created);
     });
+    let monitorVisible = created.visible;
+    const viewSub = created.onDidChangeViewState(e => {
+      const nowVisible = e.webviewPanel.visible;
+      if (nowVisible && !monitorVisible && e.webviewPanel === this.screenTarget()) {
+        this.replayScreens(e.webviewPanel);
+      } else if (!nowVisible && e.webviewPanel === this.screenTarget()) {
+        this.pendingFrame = null;
+      }
+      monitorVisible = nowVisible;
+    });
     created.onDidDispose(() => {
       sub.dispose();
+      viewSub.dispose();
       if (this.monitorPanel !== created) return;
       this.monitorPanel = null;
+      this.pendingFrame = null;
       if (!this.closingMonitorWindow) this.monitorWindowDismissed = true;
       // Back into the panel, so closing the window never loses the monitors.
-      if (this.panel) this.replayScreens(this.panel);
+      if (this.panel && this.panel.visible) this.replayScreens(this.panel);
     });
 
     await moveActiveEditorToNewWindow(reason =>
@@ -293,14 +311,49 @@ export class PhysSimPanelManager {
     return false;
   }
 
-  /** Repaint monitors in a freshly opened panel from the stub's current state. */
+  /**
+   * Ship a frame to the visible monitor webview with one-slot coalescing and
+   * backpressure: a hidden tab receives nothing until it becomes visible again,
+   * and while a postMessage is in flight a newer frame replaces the queued one
+   * instead of backing up across the extension-host IPC boundary.
+   */
+  private postFrame(target: vscode.WebviewPanel, commands: DrawCommand[]): void {
+    if (!target.visible) return;
+    this.pendingFrame = commands;
+    if (this.postingFrame) return;
+    this.flushPendingFrame(target);
+  }
+
+  private flushPendingFrame(target: vscode.WebviewPanel): void {
+    const commands = this.pendingFrame;
+    if (!commands || target !== this.screenTarget() || !target.visible) {
+      this.pendingFrame = null;
+      this.postingFrame = false;
+      return;
+    }
+    this.pendingFrame = null;
+    this.postingFrame = true;
+    const done = () => {
+      this.postingFrame = false;
+      const current = this.screenTarget();
+      if (current && current.visible && this.pendingFrame) {
+        this.flushPendingFrame(current);
+      } else if (!current || !current.visible) {
+        this.pendingFrame = null;
+      }
+    };
+    void target.webview.postMessage({ type: "screenFrame", commands }).then(done, done);
+  }
+
+  /** Repaint monitors in a freshly opened or re-shown panel from the stub's current state. */
   private replayScreens(panel: vscode.WebviewPanel): void {
     if (!this.stub) return;
+    this.pendingFrame = null;
     const screens = this.stub.getScreens();
     if (screens.length === 0) return;
     panel.webview.postMessage({ type: "screenConfig", screens });
     const last = this.stub.getLastFrame();
-    if (last) panel.webview.postMessage({ type: "screenFrame", commands: last });
+    if (last) this.postFrame(panel, last);
   }
 
   async openOrReveal(): Promise<void> {
@@ -421,6 +474,18 @@ export class PhysSimPanelManager {
         }
       })
     );
+    let panelVisible = created.visible;
+    localDisposables.push(
+      created.onDidChangeViewState(e => {
+        const nowVisible = e.webviewPanel.visible;
+        if (nowVisible && !panelVisible && e.webviewPanel === this.screenTarget()) {
+          this.replayScreens(e.webviewPanel);
+        } else if (!nowVisible && e.webviewPanel === this.screenTarget()) {
+          this.pendingFrame = null;
+        }
+        panelVisible = nowVisible;
+      })
+    );
     this.disposables.push(...localDisposables);
 
     created.onDidDispose(() => {
@@ -429,6 +494,7 @@ export class PhysSimPanelManager {
         this.panel = null;
         this.panelLocation = null;
         this.disposables = [];
+        if (!this.monitorPanel) this.pendingFrame = null;
       }
       // The panel was the only thing feeding the log; finish the file rather
       // than leaving a half-written one behind. After the clear above, so the

@@ -15,7 +15,7 @@
 
 import { TICKS_PER_SEC, normalizeAngle } from "./channels.js";
 import { simBtn, recBtn, playBtn, recCountEl, timeScaleSel, readNum, writeNum } from "./dom.js";
-import { targetGroup } from "./scene.js";
+import { targetGroup, requestRender } from "./scene.js";
 import { syncInputsFromPose } from "./pose.js";
 import { readState, sendState } from "./messaging.js";
 import { resetTrail, sampleTrail } from "./visuals.js";
@@ -40,6 +40,7 @@ let lastPlayTime = 0;
 let playAccumulator = 0;
 
 export function isSimulating() { return simulating; }
+export function isPlaying() { return playing; }
 
 /** @param {boolean} on */
 export function setSimulating(on) {
@@ -48,7 +49,7 @@ export function setSimulating(on) {
   simulating = on;
   simBtn.classList.toggle("active", on);
   simBtn.textContent = on ? "⏸ Pause" : "▶ Simulate";
-  if (on) { lastSimTime = performance.now(); tickAccumulator = 0; }
+  if (on) { lastSimTime = performance.now(); tickAccumulator = 0; requestRender(); }
 }
 
 export function toggleSimulating() { setSimulating(!simulating); }
@@ -154,6 +155,7 @@ export function setPlaying(on) {
   playBtn.classList.toggle("active", on);
   playBtn.textContent = on ? "■ Stop" : "▶ Play";
   updateRecCount();
+  if (on) requestRender();
 }
 
 function stepPlayback() {

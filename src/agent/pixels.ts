@@ -47,6 +47,7 @@ export const MAX_CHECKS = 64;
 export function visibleColor(p: Picture, x: number, y: number): Rgb {
   const i = (y * p.width + x) * 4;
   const a = p.pixels[i + 3];
+  if (a === 0) return [0, 0, 0];
   if (a === 255) return [p.pixels[i], p.pixels[i + 1], p.pixels[i + 2]];
   return [
     Math.round(p.pixels[i] * a / 255),
@@ -55,8 +56,28 @@ export function visibleColor(p: Picture, x: number, y: number): Rgb {
   ];
 }
 
-function key(c: Rgb): number { return (c[0] << 16) | (c[1] << 8) | c[2]; }
+/** Packed 24-bit visible RGB at RGBA byte offset `i`, with no tuple allocation. */
+function visibleKeyAt(pixels: Uint8Array, i: number): number {
+  const a = pixels[i + 3];
+  if (a === 0) return 0;
+  if (a === 255) return (pixels[i] << 16) | (pixels[i + 1] << 8) | pixels[i + 2];
+  return (Math.round(pixels[i] * a / 255) << 16)
+    | (Math.round(pixels[i + 1] * a / 255) << 8)
+    | Math.round(pixels[i + 2] * a / 255);
+}
+
 function fromKey(k: number): Rgb { return [(k >> 16) & 255, (k >> 8) & 255, k & 255]; }
+
+/** Count lit pixels (visible colour ≠ black) without building colour maps or bounds. */
+export function countLit(p: Picture): number {
+  const pixels = p.pixels;
+  const len = p.width * p.height * 4;
+  let lit = 0;
+  for (let i = 0; i < len; i += 4) {
+    if (visibleKeyAt(pixels, i) !== 0) lit++;
+  }
+  return lit;
+}
 
 /**
  * The part of a requested rectangle that lies on the picture. Omitted fields
@@ -123,10 +144,13 @@ export function regionStats(p: Picture, rect?: Partial<Rect>): RegionStats {
   const r = clipRect(p, rect);
   const all = new BoundsBuilder();
   const byColor = new Map<number, { pixels: number; bounds: BoundsBuilder }>();
+  const pixels = p.pixels;
+  const w = p.width;
   let lit = 0;
-  for (let y = r.y; y < r.y + r.height; y++) {
-    for (let x = r.x; x < r.x + r.width; x++) {
-      const k = key(visibleColor(p, x, y));
+  for (let y = r.y, yEnd = r.y + r.height; y < yEnd; y++) {
+    let i = (y * w + r.x) * 4;
+    for (let x = r.x, xEnd = r.x + r.width; x < xEnd; x++, i += 4) {
+      const k = visibleKeyAt(pixels, i);
       if (k === 0) continue;
       lit++;
       all.add(x, y);
@@ -187,16 +211,19 @@ export function diffPictures(before: Picture, after: Picture, rect?: Partial<Rec
   const r = clipRect(after, rect);
   const bounds = new BoundsBuilder();
   const examples: PixelChange[] = [];
+  const bp = before.pixels, ap = after.pixels;
+  const w = after.width;
   let changed = 0, appeared = 0, disappeared = 0, recolored = 0;
-  for (let y = r.y; y < r.y + r.height; y++) {
-    for (let x = r.x; x < r.x + r.width; x++) {
-      const a = visibleColor(before, x, y), b = visibleColor(after, x, y);
-      const ka = key(a), kb = key(b);
+  for (let y = r.y, yEnd = r.y + r.height; y < yEnd; y++) {
+    let i = (y * w + r.x) * 4;
+    for (let x = r.x, xEnd = r.x + r.width; x < xEnd; x++, i += 4) {
+      if (bp[i] === ap[i] && bp[i + 1] === ap[i + 1] && bp[i + 2] === ap[i + 2] && bp[i + 3] === ap[i + 3]) continue;
+      const ka = visibleKeyAt(bp, i), kb = visibleKeyAt(ap, i);
       if (ka === kb) continue;
       changed++;
       bounds.add(x, y);
       if (ka === 0) appeared++; else if (kb === 0) disappeared++; else recolored++;
-      if (examples.length < MAX_EXAMPLES) examples.push({ x, y, before: a, after: b });
+      if (examples.length < MAX_EXAMPLES) examples.push({ x, y, before: fromKey(ka), after: fromKey(kb) });
     }
   }
   return {
@@ -245,14 +272,16 @@ export function parseRgb(v: unknown, name: string): Rgb {
   return [v[0], v[1], v[2]];
 }
 
-function near(c: Rgb, target: Rgb, tolerance: number): boolean {
-  return Math.abs(c[0] - target[0]) <= tolerance
-    && Math.abs(c[1] - target[1]) <= tolerance
-    && Math.abs(c[2] - target[2]) <= tolerance;
+function nearKey(k: number, tr: number, tg: number, tb: number, tolerance: number): boolean {
+  return Math.abs(((k >> 16) & 255) - tr) <= tolerance
+    && Math.abs(((k >> 8) & 255) - tg) <= tolerance
+    && Math.abs((k & 255) - tb) <= tolerance;
 }
 
 export function checkExpectations(p: Picture, checks: readonly Check[]): CheckResult[] {
   if (checks.length > MAX_CHECKS) throw new Error(`at most ${MAX_CHECKS} checks per request, got ${checks.length}`);
+  const pixels = p.pixels;
+  const w = p.width;
   return checks.map(check => {
     const r = clipRect(p, check.rect);
     const tolerance = check.tolerance ?? 0;
@@ -260,32 +289,36 @@ export function checkExpectations(p: Picture, checks: readonly Check[]): CheckRe
     if (check.expect === "only" && !check.color) throw new Error('expect "only" needs a color');
     if (check.expect === "empty" && check.color) throw new Error('expect "empty" takes no color');
     const color = check.color;
-    // `ok` is the per-pixel condition; which pixels count as offending depends
-    // on whether the expectation is about all of them or about one of them.
-    const ok = (c: Rgb): boolean => {
-      const lit = key(c) !== 0;
-      switch (check.expect) {
-        case "empty": return !lit;
-        case "filled": return color ? near(c, color, tolerance) : lit;
-        case "some": return color ? near(c, color, tolerance) : lit;
-        case "only": return !lit || near(c, color!, tolerance);
-      }
-    };
-    const everyPixel = check.expect !== "some";
+    const tr = color ? color[0] : 0;
+    const tg = color ? color[1] : 0;
+    const tb = color ? color[2] : 0;
+    const exactKey = color ? ((tr << 16) | (tg << 8) | tb) : -1;
+    const exact = color !== undefined && tolerance === 0;
+    const expect = check.expect;
+    const everyPixel = expect !== "some";
     const offending: CheckResult["offending"] = [];
     let matching = 0, offendingCount = 0;
-    for (let y = r.y; y < r.y + r.height; y++) {
-      for (let x = r.x; x < r.x + r.width; x++) {
-        const c = visibleColor(p, x, y);
-        if (ok(c)) { matching++; continue; }
+    for (let y = r.y, yEnd = r.y + r.height; y < yEnd; y++) {
+      let i = (y * w + r.x) * 4;
+      for (let x = r.x, xEnd = r.x + r.width; x < xEnd; x++, i += 4) {
+        const k = visibleKeyAt(pixels, i);
+        let ok: boolean;
+        if (expect === "empty") {
+          ok = k === 0;
+        } else if (expect === "only") {
+          ok = k === 0 || (exact ? k === exactKey : nearKey(k, tr, tg, tb, tolerance));
+        } else {
+          ok = color ? (exact ? k === exactKey : nearKey(k, tr, tg, tb, tolerance)) : k !== 0;
+        }
+        if (ok) { matching++; continue; }
         if (!everyPixel) continue;
         offendingCount++;
-        if (offending.length < MAX_EXAMPLES) offending.push({ x, y, color: c });
+        if (offending.length < MAX_EXAMPLES) offending.push({ x, y, color: fromKey(k) });
       }
     }
-    const pixels = r.width * r.height;
+    const count = r.width * r.height;
     const pass = everyPixel ? offendingCount === 0 : matching > 0;
-    return { label: check.label, expect: check.expect, rect: r, pass, matching, pixels, offending, offendingCount };
+    return { label: check.label, expect, rect: r, pass, matching, pixels: count, offending, offendingCount };
   });
 }
 
@@ -314,15 +347,18 @@ export function textGrid(p: Picture, rect?: Partial<Rect>, byColor = false): Tex
       `a text grid holds at most ${MAX_GRID_CELLS} pixels (64x64); ${r.width}x${r.height} is ${r.width * r.height}. Ask for a smaller rectangle.`
     );
   }
+  const pixels = p.pixels;
+  const w = p.width;
   const letters = new Map<number, string>();
   let legend: Record<string, Rgb> | undefined;
   if (byColor) {
     // Counted here rather than taken from regionStats, whose list stops at
     // MAX_COLORS — short of the alphabet.
     const counts = new Map<number, number>();
-    for (let y = r.y; y < r.y + r.height; y++) {
-      for (let x = r.x; x < r.x + r.width; x++) {
-        const k = key(visibleColor(p, x, y));
+    for (let y = r.y, yEnd = r.y + r.height; y < yEnd; y++) {
+      let i = (y * w + r.x) * 4;
+      for (let x = r.x, xEnd = r.x + r.width; x < xEnd; x++, i += 4) {
+        const k = visibleKeyAt(pixels, i);
         if (k !== 0) counts.set(k, (counts.get(k) ?? 0) + 1);
       }
     }
@@ -334,10 +370,11 @@ export function textGrid(p: Picture, rect?: Partial<Rect>, byColor = false): Tex
     }
   }
   const rows: string[] = [];
-  for (let y = r.y; y < r.y + r.height; y++) {
+  for (let y = r.y, yEnd = r.y + r.height; y < yEnd; y++) {
     let row = "";
-    for (let x = r.x; x < r.x + r.width; x++) {
-      const k = key(visibleColor(p, x, y));
+    let i = (y * w + r.x) * 4;
+    for (let x = r.x, xEnd = r.x + r.width; x < xEnd; x++, i += 4) {
+      const k = visibleKeyAt(pixels, i);
       row += k === 0 ? "." : (letters.get(k) ?? "#");
     }
     rows.push(row);

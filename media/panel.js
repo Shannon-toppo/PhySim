@@ -22,13 +22,16 @@ import {
   viewport, monitorsSection, monitorsResizer,
   SLIDER_KEYS, POSE_KEYS, syncSliderFromNum, syncNumFromSlider
 } from "./dom.js";
-import { scene, renderer, camera, orbit, transform, targetGroup, updateLabels, flushResize } from "./scene.js";
+import {
+  scene, renderer, camera, orbit, transform, targetGroup,
+  updateLabels, flushResize, onRenderRequest, requestRender
+} from "./scene.js";
 import { syncPoseFromInputs, syncInputsFromPose } from "./pose.js";
 import { scheduleSend, sendState } from "./messaging.js";
 import { requestScreens } from "./monitorMessaging.js";
 import { applyScreenConfig, applyScreenPixels } from "./mcScreen.js";
 import { applyControlsConfig } from "./controls.js";
-import { setSimulating, toggleSimulating, step } from "./simulation.js";
+import { isSimulating, isPlaying, setSimulating, toggleSimulating, step } from "./simulation.js";
 import { renderPresetList, applyPresetState } from "./presets.js";
 import { updateVisuals, resetTrail } from "./visuals.js";
 import { applyCsvState, applyCsvDialog } from "./logging.js";
@@ -38,6 +41,7 @@ import { applyCsvState, applyCsvDialog } from "./logging.js";
 function setMode(mode) {
   transform.setMode(/** @type {"translate" | "rotate" | "scale"} */ (mode));
   modeButtons.forEach(b => b.classList.toggle("active", b.dataset.mode === mode));
+  requestRender();
 }
 modeButtons.forEach(b => b.addEventListener("click", () => setMode(b.dataset.mode ?? "translate")));
 
@@ -52,6 +56,7 @@ function resetGizmo() {
   for (const k of POSE_KEYS) poseInputs[k].value = "0";
   resetTrail();          // the old path no longer belongs to where we are now
   scheduleSend();
+  requestRender();
 }
 resetBtn.addEventListener("click", resetGizmo);
 
@@ -163,11 +168,11 @@ window.addEventListener("message", e => {
 
 // --- Input events --------------------------------------------------------------
 for (const k of SLIDER_KEYS) {
-  sliders[k].addEventListener("input", () => { syncNumFromSlider(k); scheduleSend(); });
-  numInputs[k].addEventListener("input", () => { syncSliderFromNum(k);  scheduleSend(); });
+  sliders[k].addEventListener("input", () => { syncNumFromSlider(k); scheduleSend(); requestRender(); });
+  numInputs[k].addEventListener("input", () => { syncSliderFromNum(k); scheduleSend(); requestRender(); });
 }
 for (const k of POSE_KEYS) {
-  poseInputs[k].addEventListener("input", () => { syncPoseFromInputs(); scheduleSend(); });
+  poseInputs[k].addEventListener("input", () => { syncPoseFromInputs(); scheduleSend(); requestRender(); });
 }
 
 // Per-field reset buttons (the small ↺ next to each number box). Zero a single
@@ -184,6 +189,7 @@ function resetField(k) {
     return;
   }
   scheduleSend();
+  requestRender();
 }
 for (const btn of /** @type {NodeListOf<HTMLButtonElement>} */ (document.querySelectorAll(".rst"))) {
   btn.addEventListener("click", () => resetField(btn.dataset.reset ?? ""));
@@ -193,19 +199,30 @@ for (const btn of /** @type {NodeListOf<HTMLButtonElement>} */ (document.querySe
 // into the position/rotation number inputs so typed and dragged input stay
 // visibly in sync.
 transform.addEventListener("change", scheduleSend);
-transform.addEventListener("objectChange", () => { syncInputsFromPose(); scheduleSend(); });
+transform.addEventListener("objectChange", () => { syncInputsFromPose(); scheduleSend(); requestRender(); });
 
 // --- Render loop ----------------------------------------------------------------
+// Runs on demand when idle and continuously only while Simulate or Playback is
+// advancing the target.
+let renderScheduled = false;
+function scheduleRender() {
+  if (renderScheduled) return;
+  renderScheduled = true;
+  requestAnimationFrame(loop);
+}
+onRenderRequest(scheduleRender);
+
 function loop() {
+  renderScheduled = false;
   flushResize();        // apply a pending resize before drawing, never after
   step();               // simulation or playback, whichever is active
   updateVisuals();      // trail sample + velocity arrow
   orbit.update();
   updateLabels();
   renderer.render(scene, camera);
-  requestAnimationFrame(loop);
+  if (isSimulating() || isPlaying()) scheduleRender();
 }
-loop();
+scheduleRender();
 
 // initial send (sets the table to all zeros and hands the host the pose a run starts from)
 sendState();

@@ -111,6 +111,25 @@ interface Phase {
 }
 
 const decoder = new TextDecoder("utf-8", { fatal: false });
+const IS_LITTLE_ENDIAN = new Uint8Array(Uint32Array.of(1).buffer)[0] === 1;
+
+function fillRgba(pixels: Uint8Array, r: number, g: number, b: number, a: number): void {
+  if (IS_LITTLE_ENDIAN) {
+    const packed = ((a & 0xff) << 24) | ((b & 0xff) << 16) | ((g & 0xff) << 8) | (r & 0xff);
+    new Uint32Array(pixels.buffer, pixels.byteOffset, pixels.byteLength >>> 2).fill(packed);
+    return;
+  }
+  for (let i = 0; i < pixels.length; i += 4) {
+    pixels[i] = r; pixels[i + 1] = g; pixels[i + 2] = b; pixels[i + 3] = a;
+  }
+}
+
+function isAllZero(bytes: Uint8Array): boolean {
+  const words = new Uint32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength >>> 2);
+  for (let i = 0; i < words.length; i++) if (words[i] !== 0) return false;
+  for (let i = words.length << 2; i < bytes.length; i++) if (bytes[i] !== 0) return false;
+  return true;
+}
 
 function int(v: number): bigint { return BigInt(Math.round(v)); }
 
@@ -145,6 +164,8 @@ export class VehicleRunner {
   /** Latest frame per monitor, kept to tell a changed frame from a repeat. */
   private lastFrames = new Map<number, ScreenFrame>();
   private freshFrames = new Map<number, ScreenFrame>();
+  /** Cached ocean-colour fill for screen.drawMap, reused while size and colour match. */
+  private mapCache: { width: number; height: number; key: number; pixels: Uint8Array } | null = null;
 
   constructor(engine: LuaEngine, private readonly opts: RunnerOptions) {
     this.roots = new SourceRoots(opts.roots, opts.files);
@@ -178,16 +199,21 @@ export class VehicleRunner {
       // running and whatever it draws on top of the map visible.
       mapProvider: request => {
         const [r, g, b, a] = request.colors.ocean ?? DEFAULT_OCEAN;
-        const pixels = new Uint8Array(request.width * request.height * 4);
-        for (let i = 0; i < pixels.length; i += 4) {
-          pixels[i] = r; pixels[i + 1] = g; pixels[i + 2] = b; pixels[i + 3] = a;
+        const key = (((a & 0xff) << 24) | ((b & 0xff) << 16) | ((g & 0xff) << 8) | (r & 0xff)) >>> 0;
+        const cached = this.mapCache;
+        if (cached && cached.width === request.width && cached.height === request.height && cached.key === key) {
+          return cached.pixels;
         }
+        const pixels = new Uint8Array(request.width * request.height * 4);
+        fillRgba(pixels, r, g, b, a);
+        this.mapCache = { width: request.width, height: request.height, key, pixels };
         return pixels;
       },
       onLog: record => this.deliverLog(record),
       bindings: {
         functions: {
           [`${HOST_NAMESPACE}.screen`]: n => this.hostScreen(toNumber(n)),
+          [`${HOST_NAMESPACE}.tickInputs`]: () => this.hostTickInputs(),
           [`${HOST_NAMESPACE}.setScreen`]: (n, size, poweredOn, portrait) => [
             int(this.screens.declareFromScript(Math.round(toNumber(n)), toText(size), poweredOn === true, portrait === true))
           ],
@@ -196,7 +222,6 @@ export class VehicleRunner {
             ...this.phys.velocity, ...this.phys.angularVelocity
           ],
           [`${HOST_NAMESPACE}.tickRate`]: () => [this.tickRate],
-          [`${HOST_NAMESPACE}.inputs`]: () => this.heldInputs(),
           // kind 0 = getIsClicked, 1 = getIsToggled, 2 = getSlider
           [`${HOST_NAMESPACE}.control`]: (kind, n) => {
             const number = toNumber(n);
@@ -455,8 +480,8 @@ export class VehicleRunner {
           if (sameSize && sameBytes(last.pixels, lease.pixels)) return;
           pixels = lease.copy();
         } else {
+          if (sameSize && isAllZero(last.pixels)) return;
           pixels = new Uint8Array(width * height * 4);
-          if (sameSize && sameBytes(last.pixels, pixels)) return;
         }
         const frame: ScreenFrame = { screen: number, width, height, pixels };
         this.lastFrames.set(number, frame);
@@ -484,8 +509,13 @@ export class VehicleRunner {
     ];
   }
 
-  private heldInputs(): LuaValue[] {
-    const out: LuaValue[] = [];
+  private hostTickInputs(): LuaValue[] {
+    const s = this.screens.get(1);
+    const t = this.screens.touch(1);
+    const out: LuaValue[] = [
+      int(s ? s.width : 32), int(s ? s.height : 32),
+      t.isTouched, t.isTouchedAlt, int(t.x), int(t.y), int(t.xAlt), int(t.yAlt)
+    ];
     for (const [channel, value] of this.heldNumbers) out.push(false, BigInt(channel), value);
     for (const [channel, value] of this.heldBools) out.push(true, BigInt(channel), value);
     return out;

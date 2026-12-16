@@ -141,27 +141,33 @@ simulator = {
 -- outside onDraw) are the engine's own Lua errors since 0.5.0, with the
 -- game's messages (card H, doc/ingame-findings.md §11). Nothing to add here.
 
-function ${PRELUDE_TICK}(ticks)
-    local s = touchScreen(1)
-    if not overriddenBools[1] then ctl.setInputBool(1, s.isTouched) end
-    if not overriddenBools[2] then ctl.setInputBool(2, s.isTouchedAlt) end
-    if not overriddenNumbers[1] then ctl.setInputNumber(1, s.width) end
-    if not overriddenNumbers[2] then ctl.setInputNumber(2, s.height) end
-    if not overriddenNumbers[3] then ctl.setInputNumber(3, s.touchX) end
-    if not overriddenNumbers[4] then ctl.setInputNumber(4, s.touchY) end
-    if not overriddenNumbers[5] then ctl.setInputNumber(5, s.touchAltX) end
-    if not overriddenNumbers[6] then ctl.setInputNumber(6, s.touchAltY) end
+local function applyTickInputs(width, height, isTouched, isTouchedAlt, x, y, xAlt, yAlt, ...)
+    if not overriddenBools[1] then ctl.setInputBool(1, isTouched) end
+    if not overriddenBools[2] then ctl.setInputBool(2, isTouchedAlt) end
+    if not overriddenNumbers[1] then ctl.setInputNumber(1, width) end
+    if not overriddenNumbers[2] then ctl.setInputNumber(2, height) end
+    if not overriddenNumbers[3] then ctl.setInputNumber(3, x) end
+    if not overriddenNumbers[4] then ctl.setInputNumber(4, y) end
+    if not overriddenNumbers[5] then ctl.setInputNumber(5, xAlt) end
+    if not overriddenNumbers[6] then ctl.setInputNumber(6, yAlt) end
 
     -- Inputs the host holds: (isBool, index, value) triples.
-    local held = { host.inputs() }
-    for i = 1, #held, 3 do
-        local index, value = held[i + 1], held[i + 2]
-        if held[i] then
-            if not overriddenBools[index] then ctl.setInputBool(index, value) end
-        elseif not overriddenNumbers[index] then
-            ctl.setInputNumber(index, value)
+    local n = select("#", ...)
+    if n > 0 then
+        local held = { ... }
+        for i = 1, n, 3 do
+            local index, value = held[i + 1], held[i + 2]
+            if held[i] then
+                if not overriddenBools[index] then ctl.setInputBool(index, value) end
+            elseif not overriddenNumbers[index] then
+                ctl.setInputNumber(index, value)
+            end
         end
     end
+end
+
+function ${PRELUDE_TICK}(ticks)
+    applyTickInputs(host.tickInputs())
 
     local onSimulate = onLBSimulatorTick
     if onSimulate then onSimulate(simulator, ticks) end

@@ -143,8 +143,22 @@ transform.setSpace("world");
 transform.setMode("translate");
 scene.add(transform);
 
+// --- Render scheduling --------------------------------------------------------
+// The scene renders on demand: camera/gizmo changes, resizes, pose updates,
+// visuals updates and active simulation/playback call requestRender() instead
+// of burning 60 fps of WebGL + DOM work while idle.
+/** @type {(() => void) | null} */
+let renderCallback = null;
+
+/** @param {() => void} cb */
+export function onRenderRequest(cb) { renderCallback = cb; }
+
+export function requestRender() { renderCallback?.(); }
+
 // dragging the gizmo must not also orbit the camera
 transform.addEventListener("dragging-changed", e => { orbit.enabled = !e.value; });
+orbit.addEventListener("change", requestRender);
+transform.addEventListener("change", requestRender);
 
 // --- Resize & label projection ------------------------------------------------
 // The observer only marks the size dirty; flushResize() does the work from the
@@ -155,29 +169,51 @@ transform.addEventListener("dragging-changed", e => { orbit.enabled = !e.value; 
 // monitor splitter, or the window). Doing it inside the loop puts the clear and
 // the render back in the same frame.
 let resizePending = true;
+let viewportW = 0;
+let viewportH = 0;
 
 export function flushResize() {
   if (!resizePending) return;
   const w = viewport.clientWidth, h = viewport.clientHeight;
   if (w === 0 || h === 0) return;   // laid out at zero — stay dirty, retry later
   resizePending = false;
+  viewportW = w;
+  viewportH = h;
   renderer.setSize(w, h, false);
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
 }
 
-new ResizeObserver(() => { resizePending = true; }).observe(viewport);
+new ResizeObserver(() => { resizePending = true; requestRender(); }).observe(viewport);
 flushResize();
 
 const _v = new THREE.Vector3();
+const labelState = axisTips.map(() => ({ x: NaN, y: NaN, visible: false }));
 export function updateLabels() {
-  const w = viewport.clientWidth, h = viewport.clientHeight;
+  const w = viewportW || viewport.clientWidth;
+  const h = viewportH || viewport.clientHeight;
+  if (w === 0 || h === 0) return;
   for (let i = 0; i < axisTips.length; i++) {
     _v.copy(axisTips[i].pos).project(camera);
+    const visible = _v.z <= 1 && _v.z >= -1;
+    const prev = labelState[i];
+    if (!visible) {
+      if (prev.visible) {
+        prev.visible = false;
+        labelEls[i].style.display = "none";
+      }
+      continue;
+    }
     const x = ( _v.x * 0.5 + 0.5) * w;
     const y = (-_v.y * 0.5 + 0.5) * h;
-    labelEls[i].style.left = x + "px";
-    labelEls[i].style.top  = y + "px";
-    labelEls[i].style.display = (_v.z > 1 || _v.z < -1) ? "none" : "block";
+    if (!prev.visible) {
+      prev.visible = true;
+      labelEls[i].style.display = "block";
+    }
+    if (x !== prev.x || y !== prev.y) {
+      prev.x = x;
+      prev.y = y;
+      labelEls[i].style.transform = `translate3d(${x}px, ${y}px, 0) translate(-50%, -50%)`;
+    }
   }
 }

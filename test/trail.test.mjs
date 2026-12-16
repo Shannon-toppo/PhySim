@@ -7,7 +7,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  createTrail, clearTrail, setCapacity, pushPoint, trailColorAt, arrowLength,
+  createTrail, clearTrail, setCapacity, pushPoint, trailColorAt, fillTrailColors, arrowLength,
   ARROW_MIN_LEN, ARROW_MAX_LEN, ARROW_GAIN, MIN_STEP_SQ, DEFAULT_CAPACITY
 } from "../media/trail.js";
 
@@ -105,6 +105,19 @@ test("trailColorAt fades from the old end to the new end", () => {
   }
   // a single point gets the bright end, not a division by zero
   assert.deepEqual(trailColorAt(0, 1), newest);
+});
+
+test("fillTrailColors matches trailColorAt for every vertex", () => {
+  for (const count of [0, 1, 2, 10]) {
+    const buf = new Float32Array(Math.max(1, count) * 3);
+    fillTrailColors(buf, count);
+    for (let i = 0; i < count; i++) {
+      const expected = trailColorAt(i, count);
+      assert.ok(Math.abs(buf[i * 3] - expected[0]) < 1e-6);
+      assert.ok(Math.abs(buf[i * 3 + 1] - expected[1]) < 1e-6);
+      assert.ok(Math.abs(buf[i * 3 + 2] - expected[2]) < 1e-6);
+    }
+  }
 });
 
 test("arrowLength hides tiny speeds and clamps big ones", () => {

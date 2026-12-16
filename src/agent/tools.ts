@@ -23,7 +23,7 @@ import type { ToolDefinition, ToolResult } from "./mcp";
 import { Acceleration } from "./motion";
 import {
   Check, Expectation, MAX_CHECKS, MAX_GRID_CELLS, Picture, Rect,
-  checkExpectations, diffPictures, parseRgb, regionStats, textGrid
+  checkExpectations, countLit, diffPictures, parseRgb, regionStats, textGrid
 } from "./pixels";
 import { MAX_PNG_SCALE, encodePng, fitPngScale } from "./png";
 import { ProjectFiles, resolveProject } from "./project";
@@ -227,7 +227,7 @@ function monitorChanges(session: AgentSession): unknown[] {
     if (!s.poweredOn) return { ...base, poweredOn: false };
     const now = pictures.get(s.number);
     if (!now) return { ...base, picture: "none yet" };
-    const lit = regionStats(now).lit;
+    const lit = countLit(now);
     const before = session.pictureBeforeStep(s.number);
     if (!before) return { ...base, lit, changedPixels: "first picture" };
     const diff = diffPictures(before, now);

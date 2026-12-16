@@ -184,6 +184,7 @@ export class MirrorServer {
     // another window probing whether this endpoint is alive (isAlive below),
     // and that must not push out the agent being shown.
     let buffer = "";
+    let scanFrom = 0;
     const end = (why?: string): void => {
       if (why) this.log(`[mirror] connection dropped: ${why}`);
       socket.destroy();
@@ -192,9 +193,10 @@ export class MirrorServer {
     socket.setEncoding("utf8");
     socket.on("data", (chunk: string) => {
       buffer += chunk;
-      for (let nl = buffer.indexOf("\n"); nl >= 0; nl = buffer.indexOf("\n")) {
+      for (let nl = buffer.indexOf("\n", scanFrom); nl >= 0; nl = buffer.indexOf("\n")) {
         const line = buffer.slice(0, nl);
         buffer = buffer.slice(nl + 1);
+        scanFrom = 0;
         if (line === "") continue;
         const message = decodeMirrorLine(line);
         if (!message) { end("a line that is not a mirror message"); return; }
@@ -218,6 +220,7 @@ export class MirrorServer {
           this.events.update(update);
         }
       }
+      scanFrom = buffer.length;
       if (buffer.length > MAX_MIRROR_LINE) end("a line longer than the limit");
     });
     socket.on("error", () => { /* "close" follows */ });

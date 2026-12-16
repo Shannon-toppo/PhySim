@@ -5,6 +5,7 @@ import { PhysState, Triple, ZERO_STATE, sanitizePhysState, sanitizeTimeScale } f
 import { ScreenRequest, sanitizeScreenRequest } from "./engine/screens";
 import { Simulation } from "./simulation";
 import type { ControlsInfo } from "./engine/controls";
+import type { ScreenFrame } from "./engine/runner";
 import { CsvLogger, defaultLogPath } from "./csvLogger";
 import { log } from "./log";
 import { Page, PageValues, substituteTemplate } from "./template";
@@ -128,6 +129,9 @@ export class PhysSimPanelManager {
   private disposables: vscode.Disposable[] = [];
   private csv = new CsvLogger();
   private csvDialogOpen = false;
+  /** Latest unsent frame per monitor while a postMessage is already in flight. */
+  private pendingFrames = new Map<number, ScreenFrame>();
+  private postingFrames = false;
 
   constructor(
     private ctx: vscode.ExtensionContext,
@@ -147,10 +151,12 @@ export class PhysSimPanelManager {
         void this.openMonitorWindow();
         return;
       }
+      this.pendingFrames.clear();
       this.screenTarget()?.webview.postMessage({ type: "screenConfig", screens });
     };
     this.sim.onFrames = frames => {
-      this.screenTarget()?.webview.postMessage({ type: "screenPixels", frames });
+      const target = this.screenTarget();
+      if (target) this.postFrames(target, frames);
     };
     // The buttons and sliders sit below the monitors and go where they go.
     this.sim.onControls = controls => {
@@ -214,6 +220,7 @@ export class PhysSimPanelManager {
       }
     );
     this.monitorPanel = created;
+    this.pendingFrames.clear();
     created.webview.html = this.buildHtml(created.webview, "monitors.html", {
       monitorsJs: this.mediaUri(created.webview, "monitors.js")
     });
@@ -228,13 +235,25 @@ export class PhysSimPanelManager {
       if (!msg || typeof (msg as { type?: unknown }).type !== "string") return;
       this.handleMonitorMessage(msg, created);
     });
+    let monitorVisible = created.visible;
+    const viewSub = created.onDidChangeViewState(e => {
+      const nowVisible = e.webviewPanel.visible;
+      if (nowVisible && !monitorVisible && e.webviewPanel === this.screenTarget()) {
+        this.replayScreens(e.webviewPanel);
+      } else if (!nowVisible && e.webviewPanel === this.screenTarget()) {
+        this.pendingFrames.clear();
+      }
+      monitorVisible = nowVisible;
+    });
     created.onDidDispose(() => {
       sub.dispose();
+      viewSub.dispose();
       if (this.monitorPanel !== created) return;
       this.monitorPanel = null;
+      this.pendingFrames.clear();
       if (!this.closingMonitorWindow) this.monitorWindowDismissed = true;
       // Back into the panel, so closing the window never loses the monitors.
-      if (this.panel) this.replayScreens(this.panel);
+      if (this.panel && this.panel.visible) this.replayScreens(this.panel);
     });
 
     await moveActiveEditorToNewWindow(reason =>
@@ -301,14 +320,49 @@ export class PhysSimPanelManager {
     return { type: "controlsConfig", controls, readOnly: this.sim.isShowingMirror() };
   }
 
-  /** Repaint monitors in a freshly opened panel from the simulation's current state. */
+  /**
+   * Ship frames to the visible monitor webview with one-slot coalescing and
+   * backpressure: a hidden tab receives nothing until it becomes visible again,
+   * and while a postMessage is in flight newer frames replace older ones per
+   * monitor instead of queuing up across the extension-host IPC boundary.
+   */
+  private postFrames(target: vscode.WebviewPanel, frames: readonly ScreenFrame[]): void {
+    if (!target.visible || frames.length === 0) return;
+    for (const f of frames) this.pendingFrames.set(f.screen, f);
+    if (this.postingFrames) return;
+    this.flushPendingFrames(target);
+  }
+
+  private flushPendingFrames(target: vscode.WebviewPanel): void {
+    if (this.pendingFrames.size === 0 || target !== this.screenTarget() || !target.visible) {
+      this.pendingFrames.clear();
+      this.postingFrames = false;
+      return;
+    }
+    const batch = Array.from(this.pendingFrames.values());
+    this.pendingFrames.clear();
+    this.postingFrames = true;
+    const done = () => {
+      this.postingFrames = false;
+      const current = this.screenTarget();
+      if (current && current.visible && this.pendingFrames.size > 0) {
+        this.flushPendingFrames(current);
+      } else if (!current || !current.visible) {
+        this.pendingFrames.clear();
+      }
+    };
+    void target.webview.postMessage({ type: "screenPixels", frames: batch }).then(done, done);
+  }
+
+  /** Repaint monitors in a freshly opened or re-shown panel from the simulation's current state. */
   private replayScreens(panel: vscode.WebviewPanel): void {
+    this.pendingFrames.clear();
     panel.webview.postMessage(this.controlsMessage(this.sim.getControls()));
     const screens = this.sim.getScreens();
     if (screens.length === 0) return;
     panel.webview.postMessage({ type: "screenConfig", screens });
     const frames = this.sim.getFrames();
-    if (frames.length > 0) panel.webview.postMessage({ type: "screenPixels", frames });
+    if (frames.length > 0) this.postFrames(panel, frames);
   }
 
   async openOrReveal(): Promise<void> {
@@ -425,6 +479,18 @@ export class PhysSimPanelManager {
         }
       })
     );
+    let panelVisible = created.visible;
+    localDisposables.push(
+      created.onDidChangeViewState(e => {
+        const nowVisible = e.webviewPanel.visible;
+        if (nowVisible && !panelVisible && e.webviewPanel === this.screenTarget()) {
+          this.replayScreens(e.webviewPanel);
+        } else if (!nowVisible && e.webviewPanel === this.screenTarget()) {
+          this.pendingFrames.clear();
+        }
+        panelVisible = nowVisible;
+      })
+    );
     this.disposables.push(...localDisposables);
 
     created.onDidDispose(() => {
@@ -433,6 +499,7 @@ export class PhysSimPanelManager {
         this.panel = null;
         this.panelLocation = null;
         this.disposables = [];
+        if (!this.monitorPanel) this.pendingFrames.clear();
       }
       // The panel was the only thing feeding the log; finish the file rather
       // than leaving a half-written one behind. After the clear above, so the

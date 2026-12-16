@@ -79,11 +79,14 @@ function postFrames(): void {
 
 /**
  * What to do after start/tick/resume returned. True when ticking may go on.
+ * When `flushFrames` is false (inside a catch-up burst), the caller posts the
+ * latest changed frames once after the burst instead of shipping intermediate
+ * ones that would be overwritten immediately.
  */
-function settle(outcome: "completed" | "suspended", reason: "breakpoint" | "step"): boolean {
+function settle(outcome: "completed" | "suspended", reason: "breakpoint" | "step", flushFrames = true): boolean {
   if (!runner) return false;
-  postFrames();
   if (outcome === "suspended") {
+    postFrames();
     stopTimer();
     post({ type: "stopped", reason });
     return false;
@@ -92,6 +95,7 @@ function settle(outcome: "completed" | "suspended", reason: "breakpoint" | "step
     exited();
     return false;
   }
+  if (flushFrames) postFrames();
   return true;
 }
 
@@ -106,12 +110,13 @@ function loop(): void {
     while (owed >= TICK_MS && steps < MAX_CATCH_UP) {
       owed -= TICK_MS;
       steps++;
-      if (!settle(runner.tick(), "breakpoint")) return;
+      if (!settle(runner.tick(), "breakpoint", false)) return;
     }
   } catch (err) {
     fail(err);
     return;
   }
+  if (steps > 0) postFrames();
   if (owed >= TICK_MS) owed = 0;
   schedule((TICK_MS - owed) / timeScale);
 }
@@ -198,10 +203,22 @@ function handle(msg: ToWorker): void {
     case "screenRemove":
       runner?.removeScreen(msg.screen);
       return;
-    case "timeScale":
-      timeScale = sanitizeTimeScale(msg.scale);
-      runner?.setTickRate(TICKS_PER_SEC * timeScale);
+    case "timeScale": {
+      const next = sanitizeTimeScale(msg.scale);
+      if (next === timeScale) return;
+      if (timer !== null && runner?.state === "ready") {
+        const now = performance.now();
+        owed += (now - lastTime) * timeScale;
+        lastTime = now;
+        timeScale = next;
+        runner.setTickRate(TICKS_PER_SEC * timeScale);
+        schedule((TICK_MS - owed) / timeScale);
+      } else {
+        timeScale = next;
+        runner?.setTickRate(TICKS_PER_SEC * timeScale);
+      }
       return;
+    }
     case "button":
       runner?.pressButton(msg.number, msg.pressed);
       return;

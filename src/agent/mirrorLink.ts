@@ -189,7 +189,10 @@ function decodeFrame(v: unknown): MirrorFrame | null {
   if (v.pixels.length !== Math.ceil(bytes / 3) * 4) return null;
   const pixels = Buffer.from(v.pixels, "base64");
   if (pixels.length !== bytes) return null;
-  return { screen: v.screen, width: v.width, height: v.height, pixels: new Uint8Array(pixels) };
+  return {
+    screen: v.screen, width: v.width, height: v.height,
+    pixels: new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.byteLength)
+  };
 }
 
 /** Absent (a server from before the controls were mirrored) reads as none; anything malformed is refused. */

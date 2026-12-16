@@ -91,7 +91,11 @@ function checkControl(number: number): number {
 }
 
 function isFinitePose(p: PhysState): boolean {
-  return [p.position, p.rotation, p.velocity, p.angularVelocity].every(t => t.every(Number.isFinite));
+  const pos = p.position, rot = p.rotation, vel = p.velocity, ang = p.angularVelocity;
+  return Number.isFinite(pos[0]) && Number.isFinite(pos[1]) && Number.isFinite(pos[2])
+    && Number.isFinite(rot[0]) && Number.isFinite(rot[1]) && Number.isFinite(rot[2])
+    && Number.isFinite(vel[0]) && Number.isFinite(vel[1]) && Number.isFinite(vel[2])
+    && Number.isFinite(ang[0]) && Number.isFinite(ang[1]) && Number.isFinite(ang[2]);
 }
 
 const EMPTY_IO: Io = { inputNumbers: [], inputBooleans: [], outputNumbers: [], outputBooleans: [] };
@@ -103,6 +107,7 @@ export class AgentSession {
   private error: ScriptError | null = null;
   private pose: PhysState = ZERO_STATE;
   private logs: AgentLogLine[] = [];
+  private logHead = 0;
   private logSeq = 0;
   /** Pictures as they were when the current step request began, for "what did this step change". */
   private before = new Map<number, Picture>();
@@ -186,19 +191,21 @@ export class AgentSession {
       throw new Error(`ticks must be a whole number from 1 to ${MAX_STEP_TICKS}`);
     }
     const acceleration = request.acceleration ?? NO_ACCELERATION;
+    if (request.motion === "hold") {
+      runner.setPhysState(this.pose);
+      return this.advance(ticks);
+    }
     return this.advance(ticks, done => {
-      if (request.motion === "integrate") {
-        const next = integrateTick(this.pose, acceleration);
-        // Each input was finite, but a sum can still overflow. The script must
-        // not be fed Infinity, and a pose of nulls is no answer to give.
-        if (!isFinitePose(next)) {
-          throw new Error(
-            `the pose overflowed while integrating tick ${done + 1} of this step (${done} ran); ` +
-            "the pose is left as it was before that tick. Set a smaller velocity or acceleration."
-          );
-        }
-        this.pose = next;
+      const next = integrateTick(this.pose, acceleration);
+      // Each input was finite, but a sum can still overflow. The script must
+      // not be fed Infinity, and a pose of nulls is no answer to give.
+      if (!isFinitePose(next)) {
+        throw new Error(
+          `the pose overflowed while integrating tick ${done + 1} of this step (${done} ran); ` +
+          "the pose is left as it was before that tick. Set a smaller velocity or acceleration."
+        );
       }
+      this.pose = next;
       runner.setPhysState(this.pose);
     });
   }
@@ -218,27 +225,31 @@ export class AgentSession {
   }
 
   /** `beforeTick` gets the ticks run so far; if it throws, that tick does not run and the error is the request's. */
-  private advance(ticks: number, beforeTick: (done: number) => void): StepResult {
+  private advance(ticks: number, beforeTick?: (done: number) => void): StepResult {
     const runner = this.live();
     this.before = this.pictures();
     const deadline = this.now() + STEP_TIME_LIMIT_MS;
     let ticksRun = 0;
-    while (ticksRun < ticks) {
-      // Checked before the tick, and not on the first: a request always makes progress.
-      if (ticksRun > 0 && this.now() >= deadline) return { ticksRun, stopped: "time-limit" };
-      beforeTick(ticksRun);
-      try {
-        runner.tick();
-      } catch (err) {
-        // The tick that failed did start, and whatever it printed is in the log under its number.
-        this.failed(err);
-        return { ticksRun: ticksRun + 1, stopped: "failed" };
+    try {
+      while (ticksRun < ticks) {
+        // Checked before the tick, and not on the first: a request always makes progress.
+        if (ticksRun > 0 && this.now() >= deadline) return { ticksRun, stopped: "time-limit" };
+        beforeTick?.(ticksRun);
+        try {
+          runner.tick();
+        } catch (err) {
+          // The tick that failed did start, and whatever it printed is in the log under its number.
+          this.failed(err);
+          return { ticksRun: ticksRun + 1, stopped: "failed" };
+        }
+        ticksRun++;
+        if (runner.state === "exited") return { ticksRun, stopped: "exited" };
       }
-      ticksRun++;
-      this.afterRun();
-      if (this.status === "exited") return { ticksRun, stopped: "exited" };
+      return { ticksRun, stopped: "done" };
+    } finally {
+      // Snapshot screens/I/O once for the whole burst rather than on every tick.
+      if (this.status === "running") this.afterRun();
     }
-    return { ticksRun, stopped: "done" };
   }
 
   // --- Pose -----------------------------------------------------------------
@@ -379,10 +390,18 @@ export class AgentSession {
    * lines in that range that are no longer kept.
    */
   logsSince(since: number, limit: number): { lines: AgentLogLine[]; dropped: number; more: number } {
-    const oldest = this.logs.length > 0 ? this.logs[0].seq : this.logSeq;
+    const count = this.logs.length - this.logHead;
+    const oldest = count > 0 ? this.logs[this.logHead].seq : this.logSeq;
     const dropped = Math.max(0, Math.min(oldest, this.logSeq) - Math.max(0, since));
-    const wanted = this.logs.filter(l => l.seq >= since);
-    return { lines: wanted.slice(0, limit), dropped, more: Math.max(0, wanted.length - limit) };
+    const skip = count > 0 ? Math.max(0, Math.ceil(since) - oldest) : 0;
+    const start = Math.min(this.logs.length, this.logHead + skip);
+    const available = this.logs.length - start;
+    const take = Math.max(0, Math.min(available, limit));
+    return {
+      lines: take > 0 ? this.logs.slice(start, start + take) : [],
+      dropped,
+      more: Math.max(0, available - take)
+    };
   }
 
   // --- Internals ---------------------------------------------------------------
@@ -421,6 +440,14 @@ export class AgentSession {
       ? `${line.text.slice(0, MAX_LOG_TEXT)}… (${line.text.length - MAX_LOG_TEXT} more characters)`
       : line.text;
     this.logs.push({ ...line, text, seq: this.logSeq++, tick: this.runner?.tickCount ?? 0 });
-    if (this.logs.length > MAX_LOG_LINES) this.logs.splice(0, this.logs.length - MAX_LOG_LINES);
+    const excess = this.logs.length - this.logHead - MAX_LOG_LINES;
+    if (excess > 0) {
+      this.logHead += excess;
+      // Compact lazily so high-volume logs stay O(1) amortised per line.
+      if (this.logHead >= MAX_LOG_LINES) {
+        this.logs = this.logs.slice(this.logHead);
+        this.logHead = 0;
+      }
+    }
   }
 }

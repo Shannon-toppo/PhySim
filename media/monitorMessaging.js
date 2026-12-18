@@ -67,3 +67,20 @@ export function sendControlButton(number, pressed) {
 export function sendControlSlider(number, value) {
   vscode.postMessage({ type: "controlSlider", number, value });
 }
+
+/**
+ * Ask the host to save the current monitor frame as an upscaled PNG.
+ * @param {number} screen
+ * @param {number} scale
+ */
+export function sendMonitorSavePng(screen, scale) {
+  vscode.postMessage({ type: "monitorSavePng", screen, scale });
+}
+
+/**
+ * Change the background map rendering style (`ocean` | `grid` | `islands`).
+ * @param {string} style
+ */
+export function sendMapStyle(style) {
+  vscode.postMessage({ type: "mapStyle", style });
+}

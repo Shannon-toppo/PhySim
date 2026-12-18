@@ -6,7 +6,7 @@ import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
 const {
-  visibleColor, clipRect, regionStats, diffPictures, checkExpectations, textGrid, parseRgb,
+  visibleColor, countLit, clipRect, regionStats, diffPictures, checkExpectations, textGrid, parseRgb,
   MAX_COLORS, MAX_EXAMPLES, MAX_GRID_CELLS, MAX_CHECKS
 } = require("../out/agent/pixels.js");
 
@@ -61,6 +61,17 @@ test("visibleColor reads row order: index (y * width + x) * 4", () => {
   assert.deepEqual(visibleColor(p, 2, 0), RED);
   assert.deepEqual(visibleColor(p, 0, 1), GREEN);
   assert.deepEqual(visibleColor(p, 1, 1), [0, 0, 0]);
+});
+
+test("countLit agrees with regionStats().lit across opaque, blended and transparent pixels", () => {
+  const p = picture(4, 3)
+    .set(0, 0, RED, 255)
+    .set(1, 0, WHITE, 0)
+    .set(2, 0, [1, 1, 1], 1)     // rounds to [0,0,0] — not lit
+    .set(3, 0, [200, 0, 0], 1)   // rounds to [1,0,0] — lit
+    .set(0, 2, BLUE, 128);
+  assert.equal(countLit(p), regionStats(p).lit);
+  assert.equal(countLit(p), 3);
 });
 
 // --- clipRect -------------------------------------------------------------------

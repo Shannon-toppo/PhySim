@@ -23,7 +23,7 @@ import type { ToolDefinition, ToolResult } from "./mcp";
 import { Acceleration } from "./motion";
 import {
   Check, Expectation, MAX_CHECKS, MAX_GRID_CELLS, Picture, Rect,
-  checkExpectations, diffPictures, parseRgb, regionStats, textGrid
+  checkExpectations, countLit, diffPictures, parseRgb, regionStats, textGrid
 } from "./pixels";
 import { MAX_PNG_SCALE, encodePng, fitPngScale } from "./png";
 import { ProjectFiles, resolveProject } from "./project";
@@ -227,7 +227,7 @@ function monitorChanges(session: AgentSession): unknown[] {
     if (!s.poweredOn) return { ...base, poweredOn: false };
     const now = pictures.get(s.number);
     if (!now) return { ...base, picture: "none yet" };
-    const lit = regionStats(now).lit;
+    const lit = countLit(now);
     const before = session.pictureBeforeStep(s.number);
     if (!before) return { ...base, lit, changedPixels: "first picture" };
     const diff = diffPictures(before, now);
@@ -286,7 +286,7 @@ export const SERVER_INSTRUCTIONS = [
   "Coordinates are Stormworks' left-handed frame: +X east, +Y up, +Z north. Rotations are Euler XYZ in radians. Velocities are per tick (60 ticks = 1 second).",
   "Monitor pixels: x right, y down, origin top-left. Colours are what is visible on the black monitor, as [r, g, b].",
   "A failed run reports error (the message), errorKind and, when it points into your files, errorFile / errorLine. errorKind is syntax, runtime, limit (1,000,000 instructions for the top level, each onTick and each onDraw, which an endless loop hits; or the memory limit), timeout (one of those ran over a second of wall-clock time) or host (e.g. a require that found no file).",
-  "Rules of this simulator: as in the real game, input.* / output.* anywhere but onTick and screen.* anywhere but onDraw (the top level included) stop the script with an error, so call input/output only in onTick, screen only in onDraw, and keep what the picture needs in variables. print / require / the simulator object exist only in the simulator, so build_script rejects them outside a ---@section __LB_SIMULATOR_ONLY__ block."
+  "Rules of this simulator: as in the real game, input.* / output.* anywhere but onTick and screen.* anywhere but onDraw (the top level included) stop the script with an error, so call input/output only in onTick, screen only in onDraw, and keep what the picture needs in variables. print / require / the simulator object exist only in the simulator, so build_script rejects them outside a ---@section __LB_SIMULATOR_ONLY__ block. build_script also rejects, before anything runs, a screen.* call in any function that is not reached only from onDraw (one that is never called included) and an input.* / output.* call in one not reached only from onTick: wrap a library helper a script may not use in ---@section <name> so the build drops it."
 ].join(" ");
 
 export function createTools(env: ToolEnvironment): ToolDefinition[] {

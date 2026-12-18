@@ -7,7 +7,8 @@ import type { BuildOutcome, BuildRequest } from "./build";
 
 export function runBuild(request: BuildRequest): Promise<BuildOutcome> {
   return new Promise(resolve => {
-    const worker = new Worker(path.join(__dirname, "buildWorker.js"), { workerData: request });
+    // execArgv: [] keeps F5's --inspect-brk from stopping the worker (see engine/session.ts).
+    const worker = new Worker(path.join(__dirname, "buildWorker.js"), { workerData: request, execArgv: [] });
     let settled = false;
     const finish = (outcome: BuildOutcome) => {
       if (settled) return;

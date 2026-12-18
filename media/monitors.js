@@ -3,7 +3,7 @@
 // messages here instead of to the main panel while this window is open; the
 // rendering is the same mcScreen.js the panel uses.
 
-import { applyScreenConfig, applyScreenPixels } from "./mcScreen.js";
+import { applyScreenConfig, applyScreenPixels, applyMapStyle } from "./mcScreen.js";
 import { applyControlsConfig } from "./controls.js";
 import { requestScreens } from "./monitorMessaging.js";
 
@@ -13,6 +13,7 @@ window.addEventListener("message", e => {
   if (msg.type === "screenConfig") applyScreenConfig(Array.isArray(msg.screens) ? msg.screens : []);
   else if (msg.type === "screenPixels") applyScreenPixels(Array.isArray(msg.frames) ? msg.frames : []);
   else if (msg.type === "controlsConfig") applyControlsConfig(msg.controls, msg.readOnly === true);
+  else if (msg.type === "mapStyle") applyMapStyle(msg.style);
 });
 
 // Opened mid-session: paint what is already running instead of waiting for

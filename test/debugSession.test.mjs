@@ -100,9 +100,13 @@ test("breakpoint: stop, stack, scopes, variables, table expansion, evaluate, ste
   assert.equal(stackFrames[0].source.path, c.program.replace(/^[A-Z]:/, m => m.toLowerCase()), "the engine reports a drive letter in lower case");
 
   const { scopes } = await c.ok("scopes", { frameId: stackFrames[0].id });
-  assert.deepEqual(scopes.map(s => s.name), ["Locals", "Upvalues"]);
+  assert.deepEqual(scopes.map(s => s.name), ["Locals", "Upvalues", "Globals"]);
   const locals = (await c.ok("variables", { variablesReference: scopes[0].variablesReference })).variables;
   assert.deepEqual(locals.map(v => [v.name, v.value, v.type]), [["half", "0.5", "number"]]);
+  const globals = (await c.ok("variables", { variablesReference: scopes[2].variablesReference })).variables;
+  const globalNames = globals.map(v => v.name);
+  assert.ok(globalNames.includes("n") && globalNames.includes("config"), `globals: ${globalNames}`);
+  assert.ok(!globalNames.includes("math") && !globalNames.includes("input"));
 
   const cfg = await c.ok("evaluate", { expression: "config", frameId: stackFrames[0].id, context: "watch" });
   assert.equal(cfg.result, "table");
@@ -189,6 +193,71 @@ test("a Lua error is written to stderr and terminates the session", async t => {
   assert.deepEqual([err.body.source?.path, err.body.line], [c.program.replace(/^[A-Z]:/, m => m.toLowerCase()), 1], "the Debug Console links to the line");
 });
 
+test("conditional breakpoint stops only when condition is truthy", async t => {
+  const c = client(t, SCRIPT);
+  await c.ok("initialize", { adapterID: "physim" });
+  await c.event("initialized");
+  await c.ok("launch", { program: c.program });
+  await c.ok("setBreakpoints", {
+    source: { path: c.program },
+    breakpoints: [{ line: 6, condition: "n == 3" }]
+  });
+  await c.ok("configurationDone");
+  await c.event("stopped");
+  const val = await c.ok("evaluate", { expression: "n", frameId: 0 });
+  assert.equal(val.result, "3");
+});
+
+test("hitCondition stops on the requested hit count", async t => {
+  const c = client(t, SCRIPT);
+  await c.ok("initialize", { adapterID: "physim" });
+  await c.event("initialized");
+  await c.ok("launch", { program: c.program });
+  await c.ok("setBreakpoints", {
+    source: { path: c.program },
+    breakpoints: [{ line: 6, hitCondition: ">= 4" }]
+  });
+  await c.ok("configurationDone");
+  await c.event("stopped");
+  const val = await c.ok("evaluate", { expression: "n", frameId: 0 });
+  assert.equal(val.result, "4");
+});
+
+test("a conditional breakpoint on a line without code keeps its condition where it binds", async t => {
+  const c = client(t, `n = 0\nfunction onTick()\n\n  n = n + 1\nend`);
+  await c.ok("initialize", { adapterID: "physim" });
+  await c.event("initialized");
+  await c.ok("launch", { program: c.program });
+  const set = await c.ok("setBreakpoints", {
+    source: { path: c.program },
+    breakpoints: [{ line: 3, condition: "n == 3" }, { line: 4, hitCondition: "every other" }]
+  });
+  assert.equal(set.breakpoints[1].verified, false);
+  assert.match(set.breakpoints[1].message, /Invalid hit condition/);
+  await c.ok("configurationDone");
+  const bound = await c.event("breakpoint");
+  assert.deepEqual([bound.body.breakpoint.verified, bound.body.breakpoint.line], [true, 4]);
+  await c.event("stopped");
+  const frame = (await c.ok("stackTrace", { threadId: 1 })).stackFrames[0];
+  assert.equal(frame.line, 4);
+  assert.equal((await c.ok("evaluate", { expression: "n", frameId: frame.id })).result, "3");
+});
+
+test("logpoint prints interpolated expressions without stopping", async t => {
+  const c = client(t, SCRIPT);
+  await c.ok("initialize", { adapterID: "physim" });
+  await c.event("initialized");
+  await c.ok("launch", { program: c.program });
+  await c.ok("setBreakpoints", {
+    source: { path: c.program },
+    breakpoints: [{ line: 6, logMessage: "tick={n} half={half}" }]
+  });
+  await c.ok("configurationDone");
+  const out = await c.event("output");
+  assert.equal(out.body.output, "tick=1 half=0.5\n");
+  assert.equal(c.events.some(e => e.event === "stopped"), false);
+});
+
 test("launch without a program fails; disconnect stops the script", async t => {
   const c = client(t, SCRIPT);
   await c.ok("initialize", {});
@@ -199,4 +268,20 @@ test("launch without a program fails; disconnect stops the script", async t => {
   assert.equal(c.sim.isRunning(), true);
   await c.ok("disconnect", {});
   assert.equal(c.sim.isRunning(), false);
+});
+
+test("initialize response is emitted strictly before the initialized event", async () => {
+  const wire = [];
+  const session = new PhysimDebugSession({
+    launch: async () => {},
+    stop: async () => {},
+    request: async () => { throw new Error("not running"); }
+  }, m => wire.push(m));
+  session.handleMessage({ seq: 1, type: "request", command: "initialize", arguments: { adapterID: "physim" } });
+  await new Promise(r => setImmediate(r));
+  assert.equal(wire.length, 2);
+  assert.equal(wire[0].type, "response");
+  assert.equal(wire[0].command, "initialize");
+  assert.equal(wire[1].type, "event");
+  assert.equal(wire[1].event, "initialized");
 });

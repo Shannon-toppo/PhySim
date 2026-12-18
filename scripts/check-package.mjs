@@ -23,6 +23,8 @@ const required = [
   "THIRD_PARTY_NOTICES.md",
   "images/icon.png",
   "lua/PhySim.lua",
+  "lua/types/stormworks.lua",
+  "lua/types/physim.lua",
   // the engine is the one runtime dependency; .vscodeignore lets its dist/ through
   "node_modules/@stormcat-works/storm-lua-engine/package.json",
   "node_modules/@stormcat-works/storm-lua-engine/dist/index.js",

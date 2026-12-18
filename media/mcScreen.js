@@ -45,10 +45,12 @@
 // it uploads nothing until it is visible again.
 
 import {
-  monitorsSection, monitorsList, monitorZoomEl, monitorAddEl, monitorTrueColourEl
+  monitorsSection, monitorsList, monitorZoomEl, monitorAddEl, monitorTrueColourEl, monitorMapStyleEl
 } from "./monitorDom.js";
 import { liftFrame } from "./gamma.js";
-import { sendTouch, sendScreenSet, sendScreenRemove } from "./monitorMessaging.js";
+import {
+  sendTouch, sendScreenSet, sendScreenRemove, sendMonitorSavePng, sendMapStyle
+} from "./monitorMessaging.js";
 import {
   SCREEN_SIZES, DEFAULT_SIZE, MAX_SCREENS, nextScreenNumber, pixelsToSize, fitScale
 } from "./monitorConfig.js";
@@ -82,6 +84,7 @@ import {
  * @property {Uint8Array | null} pending the newest frame not yet uploaded
  * @property {Uint8Array | null} shown the frame on the canvas, as the engine drew it (kept so the True colour toggle can redraw it)
  * @property {HTMLElement} name the "Screen 1 - 96x96 - 4x" caption
+ * @property {HTMLElement} probe hover pixel inspector readout
  * @property {HTMLSelectElement} sizeEl
  * @property {HTMLInputElement} portraitEl
  * @property {ScreenInfo} info
@@ -437,13 +440,23 @@ function createMonitor(num, w, h, info) {
   portraitLabel.appendChild(portraitEl);
   portraitLabel.appendChild(document.createTextNode("Portrait"));
 
+  const savePng = document.createElement("button");
+  savePng.type = "button";
+  savePng.className = "monitor-png";
+  savePng.textContent = "PNG";
+  savePng.title = "Save this monitor's current frame as a PNG image.";
+
   const remove = document.createElement("button");
   remove.type = "button";
   remove.className = "monitor-remove";
   remove.textContent = "\u2715";
   remove.title = "Power this monitor off and drop it from the panel.";
 
-  label.append(name, sizeEl, portraitLabel, remove);
+  const probe = document.createElement("span");
+  probe.className = "monitor-probe";
+  probe.title = "Cursor position in Stormworks pixels and visible RGB over black (left-click: primary touch, right-click or Shift+click: alt touch).";
+
+  label.append(name, probe, sizeEl, portraitLabel, savePng, remove);
 
   const canvas = document.createElement("canvas");
   canvas.width = w;
@@ -460,9 +473,9 @@ function createMonitor(num, w, h, info) {
   wrapper.appendChild(canvas);
   monitorsList.appendChild(wrapper);
 
-  attachTouch(canvas, num);
   /** @type {Monitor} */
-  const m = { canvas, ctx, img, pending: null, shown: null, name, sizeEl, portraitEl, info };
+  const m = { canvas, ctx, img, pending: null, shown: null, name, probe, sizeEl, portraitEl, info };
+  attachTouch(m, num);
   syncControls(m);
 
   // The host is what actually changes anything; the controls only ask. It
@@ -473,6 +486,7 @@ function createMonitor(num, w, h, info) {
   });
   sizeEl.addEventListener("change", push);
   portraitEl.addEventListener("change", push);
+  savePng.addEventListener("click", () => sendMonitorSavePng(num, currentScale()));
   remove.addEventListener("click", () => sendScreenRemove(num));
 
   applyScale(m, currentScale());
@@ -603,22 +617,63 @@ monitorTrueColourEl.addEventListener("change", () => {
   for (const m of monitors.values()) upload(m);
 });
 
-// --- Pointer input ---------------------------------------------------------
+monitorMapStyleEl.addEventListener("change", () => {
+  sendMapStyle(monitorMapStyleEl.value);
+});
+
+/** @param {unknown} style */
+export function applyMapStyle(style) {
+  if (typeof style === "string" && Array.from(monitorMapStyleEl.options).some(o => o.value === style)) {
+    monitorMapStyleEl.value = style;
+  }
+}
+
+// --- Pointer input & hover pixel inspector ---------------------------------
+
+/** @param {number} byte */
+function hex2(byte) {
+  return byte.toString(16).padStart(2, "0");
+}
 
 /**
- * Pointer input for one monitor. The move-coalescing state is per canvas: with
- * several monitors on screen a pointer-up on one would otherwise cancel a
- * queued move belonging to another, and two pens or touch points dragging on
- * different monitors would overwrite each other's position.
- * @param {HTMLCanvasElement} canvas
+ * Format the visible RGB (composited over black, matching the monitor and AI
+ * pixel tools) at `(x, y)`.
+ * @param {Monitor} m
+ * @param {number} x
+ * @param {number} y
+ */
+function updateProbe(m, x, y) {
+  const bytes = m.shown;
+  if (!bytes) {
+    m.probe.textContent = `(${x},${y})`;
+    return;
+  }
+  const idx = (y * m.canvas.width + x) * 4;
+  const a = bytes[idx + 3] ?? 0;
+  const r = Math.round(((bytes[idx] ?? 0) * a) / 255);
+  const g = Math.round(((bytes[idx + 1] ?? 0) * a) / 255);
+  const b = Math.round(((bytes[idx + 2] ?? 0) * a) / 255);
+  m.probe.textContent = `(${x},${y}) #${hex2(r)}${hex2(g)}${hex2(b)}`;
+}
+
+/**
+ * Pointer input for one monitor:
+ *   - Primary click (button 0) drives `isTouched`, `x`, `y`.
+ *   - Right-click (button 2) or Shift+Left-click drives `isTouchedAlt`, `xAlt`, `yAlt`.
+ *   - Hover updates the `(x, y) #rrggbb` pixel inspector.
+ * @param {Monitor} m
  * @param {number} screen
  */
-function attachTouch(canvas, screen) {
-  let down = false;
-  /** Coalesce pointermove floods to one TOUCH per animation frame. */
+function attachTouch(m, screen) {
+  const { canvas } = m;
+  let primaryDown = false;
+  let altDown = false;
+  /** @type {number | null} */
+  let primaryPointerId = null;
+  /** @type {number | null} */
+  let altPointerId = null;
+  let px = 0, py = 0, ax = 0, ay = 0;
   let movePending = false;
-  /** @type {{x:number,y:number} | null} */
-  let queuedMove = null;
 
   /**
    * @param {PointerEvent} e
@@ -636,34 +691,75 @@ function attachTouch(canvas, screen) {
     };
   };
 
+  const emitTouch = () => {
+    sendTouch({
+      screen,
+      isTouched: primaryDown ? 1 : 0,
+      isTouchedAlt: altDown ? 1 : 0,
+      x: px,
+      y: py,
+      xAlt: ax,
+      yAlt: ay
+    });
+  };
+
+  // Right-click operates alt touch (Q in Stormworks), not a browser context menu.
+  canvas.addEventListener("contextmenu", e => e.preventDefault());
+
   canvas.addEventListener("pointerdown", e => {
-    down = true;
+    const isAlt = e.button === 2 || (e.button === 0 && e.shiftKey);
+    if (!isAlt && e.button !== 0) return;
     canvas.setPointerCapture(e.pointerId);
     const p = toPixels(e);
-    sendTouch({ screen, isTouched: 1, isTouchedAlt: 0, x: p.x, y: p.y, xAlt: 0, yAlt: 0 });
+    updateProbe(m, p.x, p.y);
+    if (isAlt) {
+      altDown = true;
+      altPointerId = e.pointerId;
+      ax = p.x;
+      ay = p.y;
+    } else {
+      primaryDown = true;
+      primaryPointerId = e.pointerId;
+      px = p.x;
+      py = p.y;
+    }
+    emitTouch();
   });
 
   canvas.addEventListener("pointermove", e => {
-    if (!down) return;
     const p = toPixels(e);
-    queuedMove = { x: p.x, y: p.y };
+    updateProbe(m, p.x, p.y);
+    const isPrimary = primaryDown && (primaryPointerId === null || primaryPointerId === e.pointerId);
+    const isAlt = altDown && (altPointerId === null || altPointerId === e.pointerId);
+    if (!isPrimary && !isAlt) return;
+    if (isPrimary) { px = p.x; py = p.y; }
+    if (isAlt) { ax = p.x; ay = p.y; }
     if (movePending) return;
     movePending = true;
     requestAnimationFrame(() => {
       movePending = false;
-      const q = queuedMove;
-      queuedMove = null;
-      if (q) sendTouch({ screen, isTouched: 1, isTouchedAlt: 0, x: q.x, y: q.y, xAlt: 0, yAlt: 0 });
+      if (primaryDown || altDown) emitTouch();
     });
   });
 
   /** @param {PointerEvent} e */
   const release = e => {
-    if (!down) return;
-    down = false;
-    queuedMove = null;
     const p = toPixels(e);
-    sendTouch({ screen, isTouched: 0, isTouchedAlt: 0, x: p.x, y: p.y, xAlt: 0, yAlt: 0 });
+    let changed = false;
+    if (primaryDown && (e.type === "pointerleave" || e.type === "pointercancel" || primaryPointerId === e.pointerId)) {
+      primaryDown = false;
+      primaryPointerId = null;
+      px = p.x; py = p.y;
+      changed = true;
+    }
+    if (altDown && (e.type === "pointerleave" || e.type === "pointercancel" || altPointerId === e.pointerId)) {
+      altDown = false;
+      altPointerId = null;
+      ax = p.x; ay = p.y;
+      changed = true;
+    }
+    if (e.type === "pointerleave") m.probe.textContent = "";
+    if (changed) emitTouch();
   };
   canvas.addEventListener("pointerup", release);
   canvas.addEventListener("pointercancel", release);

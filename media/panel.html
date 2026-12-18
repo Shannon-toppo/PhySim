@@ -24,10 +24,16 @@
   <div id="toolbar">
     <button data-mode="translate" class="mode active" title="Translate (W)">Move</button>
     <button data-mode="rotate"    class="mode"        title="Rotate (E)">Rotate</button>
-    <button id="reset" title="Reset position &amp; rotation">Reset</button>
+    <button id="space-toggle" title="Toggle gizmo coordinate space: World vs Local (Q)">World</button>
+    <button id="reset" title="Reset position &amp; rotation (R)">Reset</button>
     <button id="simulate" title="Integrate velocity &amp; acceleration over time (Space)">&#9654; Simulate</button>
+    <select id="motion-mode" title="Simulate motion pattern: Manual sliders or built-in flight/attitude trajectories."></select>
     <button id="record" title="Record every tick during simulation">&#9679; Rec</button>
     <button id="play" title="Play back the recorded motion" disabled>&#9654; Play</button>
+    <label class="toolbar-check" title="Loop playback continuously"><input type="checkbox" id="play-loop" /><span>Loop</span></label>
+    <input type="range" id="play-scrub" class="play-scrub" min="0" max="0" value="0" disabled title="Scrub recorded / loaded scenario frame" />
+    <button id="rec-load" title="Load a PhySim CSV log for playback">Load CSV</button>
+    <button id="rec-export" title="Export the recorded motion to a CSV file" disabled>Save CSV</button>
     <span id="rec-count" class="rec-count"></span>
     <!-- Options are filled from media/timeScale.js; data-initial is the
          workspace's saved speed. -->
@@ -35,6 +41,12 @@
             title="Simulation speed. Slows the panel's simulation/playback and the microcontroller's tick loop together; a tick still holds the same m/tick and rad/tick."></select>
     <button id="csv-log" title="Stream CH1-17 to a CSV file for offline analysis">&#11015; CSV Log</button>
     <span id="csv-count" class="rec-count"></span>
+    <span id="run-bar" class="run-bar hidden">
+      <button id="run-pause" title="Pause or resume microcontroller tick execution">&#9208;</button>
+      <button id="run-step1" title="Pause and advance microcontroller by 1 tick">+1t</button>
+      <button id="run-step10" title="Pause and advance microcontroller by 10 ticks">+10t</button>
+      <span id="run-metrics" class="run-metrics"></span>
+    </span>
     <button id="sidebar-toggle" class="active" title="Hide the sliders &amp; number inputs to give the viewport and the monitors the full panel width (H)">&#9707; Values</button>
     <span class="hint" title="Drag the gizmo. Left-drag = orbit, right/wheel-drag = pan, scroll = zoom.">Drag the gizmo. Left-drag = orbit, right/wheel-drag = pan, scroll = zoom.</span>
     <!-- Stands in for the hint where the bar is too narrow to show it (see
@@ -58,6 +70,14 @@
         <label class="monitor-check" title="On = the screen.setColor values as they are. Off = brighter, as LifeBoatAPI's simulator and PhySim 1.x showed them (each channel 255 &#215; ((c/255)/0.85)^(1/2.4)). Display only: the script, the frames and the AI tools are not affected.">
           <input type="checkbox" id="monitor-truecolour" checked />
           <span>True colour</span>
+        </label>
+        <label class="monitor-zoom">
+          <span>Map</span>
+          <select id="monitor-map-style" title="Background rendered for screen.drawMap: Ocean (flat colour), Grid (world-aligned 100m/1km coordinate grid), or Islands (procedural terrain + grid).">
+            <option value="ocean" selected>Ocean</option>
+            <option value="grid">Grid</option>
+            <option value="islands">Islands</option>
+          </select>
         </label>
         <label class="monitor-zoom">
           <span>Zoom</span>
@@ -125,6 +145,15 @@
     <div class="viz-row">
       <label class="viz-check" title="Arrow from the target along the current linear velocity (world frame, CH7-9)"><input type="checkbox" id="viz-vel" checked /><span>Velocity vector</span></label>
     </div>
+    <div class="viz-row">
+      <label class="viz-check" title="Keep the camera focused on the aircraft as it moves"><input type="checkbox" id="viz-follow" /><span>Follow camera</span></label>
+    </div>
+    <div class="viz-row cam-row">
+      <button type="button" id="cam-iso" title="Default isometric view">Iso</button>
+      <button type="button" id="cam-top" title="Top-down view (+Y)">Top</button>
+      <button type="button" id="cam-front" title="Front view (+Z)">Front</button>
+      <button type="button" id="cam-side" title="Side view (+X)">Side</button>
+    </div>
 
     <h3>Presets</h3>
     <div class="preset-row">
@@ -136,6 +165,57 @@
       <button id="preset-load" title="Load selected preset">Load</button>
       <button id="preset-delete" title="Delete selected preset" class="danger">Del</button>
     </div>
+    <div class="preset-row">
+      <button type="button" id="preset-export" title="Export all saved presets to a JSON file">Export JSON</button>
+      <button type="button" id="preset-import" title="Import presets from a JSON file">Import JSON</button>
+    </div>
+
+    <details class="sidebar-section" open>
+      <summary>Outputs &amp; Graph</summary>
+      <div class="io-toolbar">
+        <select id="io-graph-window" title="Graph history window">
+          <option value="120">2s</option>
+          <option value="300" selected>5s</option>
+          <option value="600">10s</option>
+        </select>
+        <button type="button" id="io-graph-pause" title="Pause graph updates">&#9208;</button>
+        <button type="button" id="io-graph-clear" title="Clear graph history">Clear</button>
+        <select id="io-out-filter" title="Show active channels or all 32">
+          <option value="active" selected>Active</option>
+          <option value="all">All 32</option>
+        </select>
+      </div>
+      <canvas id="io-graph" class="io-graph" height="110"></canvas>
+      <div id="io-graph-legend" class="io-legend"></div>
+      <div id="io-out-list" class="io-chips"></div>
+    </details>
+
+    <details class="sidebar-section" open>
+      <summary>Properties</summary>
+      <div id="io-props-list" class="io-props"></div>
+      <div class="preset-row io-add-row">
+        <input type="text" id="io-prop-label" placeholder="property label" maxlength="128" />
+        <select id="io-prop-kind" title="Property type">
+          <option value="number">Num</option>
+          <option value="bool">Bool</option>
+          <option value="text">Text</option>
+        </select>
+        <button type="button" id="io-prop-add" title="Add or update property">+</button>
+      </div>
+    </details>
+
+    <details class="sidebar-section">
+      <summary>Direct Inputs (CH1–32)</summary>
+      <div id="io-in-list" class="io-props"></div>
+      <div class="preset-row io-add-row">
+        <select id="io-in-kind" title="Channel type">
+          <option value="number">Num</option>
+          <option value="bool">Bool</option>
+        </select>
+        <input type="number" id="io-in-ch" min="1" max="32" step="1" value="18" title="Composite channel (1..32)" />
+        <button type="button" id="io-in-add" title="Hold this input channel">+</button>
+      </div>
+    </details>
 
     <h3>Channels</h3>
     <table id="channels">

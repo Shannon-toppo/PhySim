@@ -804,6 +804,8 @@ body.sidebar-hidden #sidebar {
 
 .axis-label {
   position: absolute;
+  left: 0;
+  top: 0;
   color: #fff;
   font-size: 11px;
   font-family: var(--vscode-font-family, sans-serif);
@@ -813,4 +815,209 @@ body.sidebar-hidden #sidebar {
   border-radius: 2px;
   background: rgba(0,0,0,0.35);
   transform: translate(-50%, -50%);
+  will-change: transform;
+}
+
+/* --- Toolbar additions (loop, scrubber, motion mode, run metrics) ---------- */
+.toolbar-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.play-scrub {
+  width: 72px;
+  vertical-align: middle;
+  accent-color: var(--vscode-focusBorder, #007fd4);
+}
+.run-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 4px;
+  border-left: 1px solid var(--vscode-panel-border, #444);
+}
+.run-bar.hidden { display: none; }
+.run-metrics {
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 11px;
+  opacity: 0.85;
+  white-space: nowrap;
+}
+
+/* --- Monitor hover probe & PNG export button ------------------------------- */
+.monitor-probe {
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 11px;
+  opacity: 0.8;
+  margin-left: auto;
+  white-space: nowrap;
+}
+.monitor-png {
+  padding: 1px 6px;
+  font-size: 10px;
+  cursor: pointer;
+  border: 1px solid transparent;
+  border-radius: 2px;
+  background: var(--vscode-button-secondaryBackground, #3a3d41);
+  color: var(--vscode-button-secondaryForeground, #fff);
+}
+.monitor-png:hover {
+  background: var(--vscode-button-secondaryHoverBackground, #45494e);
+}
+
+/* --- Camera preset buttons ------------------------------------------------- */
+.cam-row {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+}
+.cam-row button {
+  padding: 2px 4px;
+  font-size: 11px;
+  cursor: pointer;
+  border: 1px solid transparent;
+  border-radius: 2px;
+  background: var(--vscode-button-secondaryBackground, #3a3d41);
+  color: var(--vscode-button-secondaryForeground, #fff);
+}
+.cam-row button:hover {
+  background: var(--vscode-button-secondaryHoverBackground, #45494e);
+}
+
+/* --- Collapsible sidebar sections (Outputs & Graph, Properties, Direct I/O) */
+.sidebar-section {
+  margin-top: 10px;
+  border-top: 1px solid var(--vscode-panel-border, #333);
+  padding-top: 6px;
+}
+.sidebar-section > summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  opacity: 0.8;
+  margin-bottom: 6px;
+  user-select: none;
+}
+.io-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-bottom: 4px;
+}
+.io-toolbar select,
+.io-toolbar button {
+  font-size: 11px;
+  padding: 2px 5px;
+  border-radius: 2px;
+  border: 1px solid var(--vscode-input-border, #444);
+  background: var(--vscode-dropdown-background, #3c3c3c);
+  color: var(--vscode-dropdown-foreground, #ccc);
+  cursor: pointer;
+}
+.io-toolbar button.active {
+  background: var(--vscode-button-background, #0e639c);
+  color: var(--vscode-button-foreground, #fff);
+}
+.io-graph {
+  width: 100%;
+  height: 110px;
+  display: block;
+  border: 1px solid var(--vscode-panel-border, #444);
+  border-radius: 2px;
+}
+.io-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  margin: 4px 0;
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 10px;
+}
+.io-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.io-legend-item i {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+}
+.io-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+.io-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 5px;
+  font-size: 11px;
+  font-family: var(--vscode-editor-font-family, monospace);
+  border: 1px solid var(--vscode-panel-border, #444);
+  border-radius: 3px;
+  background: var(--vscode-input-background, #2a2a2a);
+  color: var(--vscode-foreground, #ccc);
+  cursor: pointer;
+}
+.io-chip:hover {
+  border-color: var(--vscode-focusBorder, #007fd4);
+}
+.io-chip-bool.on {
+  background: rgba(64, 180, 96, 0.2);
+}
+.io-swatch {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+}
+.io-ch { opacity: 0.75; }
+.io-val { font-weight: 600; }
+.io-empty {
+  font-size: 11px;
+  opacity: 0.65;
+  padding: 4px 0;
+}
+.io-props {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 6px;
+}
+.io-prop-row {
+  display: grid;
+  grid-template-columns: minmax(60px, 1fr) minmax(60px, 1fr) 20px;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+}
+.io-prop-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--vscode-editor-font-family, monospace);
+}
+.io-prop-row input[type="number"],
+.io-prop-row input[type="text"] {
+  width: 100%;
+  box-sizing: border-box;
+  background: var(--vscode-input-background, #3c3c3c);
+  color: var(--vscode-input-foreground, #ccc);
+  border: 1px solid var(--vscode-input-border, transparent);
+  padding: 2px 4px;
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 11px;
+}
+.io-add-row input[type="number"] {
+  width: 56px;
+  flex: none;
 }

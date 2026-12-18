@@ -92,6 +92,77 @@ function PhySim:update()
     self._tps = _host.tickRate()
 end
 
+local function _pushState(s)
+    if _host.setPhys then
+        _host.setPhys(
+            s.position[1],        s.position[2],        s.position[3],
+            s.rotation[1],        s.rotation[2],        s.rotation[3],
+            s.velocity[1],        s.velocity[2],        s.velocity[3],
+            s.angularVelocity[1], s.angularVelocity[2], s.angularVelocity[3]
+        )
+    end
+end
+
+---Set position and rotation from Lua (closed-loop simulation) and push to the panel.
+function PhySim:setPose(px, py, pz, rx, ry, rz)
+    local s = self._state
+    if px ~= nil then s.position[1] = px end
+    if py ~= nil then s.position[2] = py end
+    if pz ~= nil then s.position[3] = pz end
+    if rx ~= nil then s.rotation[1] = _normAngle(rx) end
+    if ry ~= nil then s.rotation[2] = _normAngle(ry) end
+    if rz ~= nil then s.rotation[3] = _normAngle(rz) end
+    _pushState(s)
+end
+
+---Set world position (m) from Lua and push to the panel.
+function PhySim:setPosition(px, py, pz)
+    local s = self._state
+    if px ~= nil then s.position[1] = px end
+    if py ~= nil then s.position[2] = py end
+    if pz ~= nil then s.position[3] = pz end
+    _pushState(s)
+end
+
+---Set Euler XYZ rotation (rad) from Lua and push to the panel.
+function PhySim:setRotation(rx, ry, rz)
+    local s = self._state
+    if rx ~= nil then s.rotation[1] = _normAngle(rx) end
+    if ry ~= nil then s.rotation[2] = _normAngle(ry) end
+    if rz ~= nil then s.rotation[3] = _normAngle(rz) end
+    _pushState(s)
+end
+
+---Set linear velocity (m/tick) and optionally angular velocity (rad/tick) from Lua.
+function PhySim:setVelocity(vx, vy, vz, ax, ay, az)
+    local s = self._state
+    if vx ~= nil then s.velocity[1] = vx end
+    if vy ~= nil then s.velocity[2] = vy end
+    if vz ~= nil then s.velocity[3] = vz end
+    if ax ~= nil then s.angularVelocity[1] = ax end
+    if ay ~= nil then s.angularVelocity[2] = ay end
+    if az ~= nil then s.angularVelocity[3] = az end
+    _pushState(s)
+end
+
+---Add linear delta velocity (m/tick) from Lua (e.g. acceleration / thrust).
+function PhySim:addVelocity(dvx, dvy, dvz)
+    local s = self._state
+    s.velocity[1] = s.velocity[1] + (dvx or 0)
+    s.velocity[2] = s.velocity[2] + (dvy or 0)
+    s.velocity[3] = s.velocity[3] + (dvz or 0)
+    _pushState(s)
+end
+
+---Add angular delta velocity (rad/tick) from Lua (e.g. control surfaces / torque).
+function PhySim:addAngularVelocity(dax, day, daz)
+    local s = self._state
+    s.angularVelocity[1] = s.angularVelocity[1] + (dax or 0)
+    s.angularVelocity[2] = s.angularVelocity[2] + (day or 0)
+    s.angularVelocity[3] = s.angularVelocity[3] + (daz or 0)
+    _pushState(s)
+end
+
 ---Ticks per second the panel is running at (60 = real time).
 function PhySim:tickRate() return self._tps end
 

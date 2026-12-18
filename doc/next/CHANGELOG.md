@@ -6,8 +6,23 @@ PhySimの主な変更点です。各バージョンの詳細は[GitHub Releases]
 
 ## [Unreleased]
 
+### 追加
+- サイドバーに**コンポジット出力ビューア＆リアルタイム時系列グラフ**（`Outputs & Graph`）を追加しました。CH1〜32の数値・bool出力を確認でき、チャンネルをクリックしてグラフへプロットできます（2s/5s/10s窓、一時停止、クリア対応）。
+- サイドバーに**プロパティのライブ編集**（`Properties`）を追加しました。スクリプト内の`property.getNumber/Bool/Text`を自動検出し、実行中のまま値を書き換えて挙動を確かめられます。
+- サイドバーに**コンポジット入力の直接注入**（`Direct Inputs`）を追加しました。`onLBSimulatorTick`を書かずにCH1〜32へ任意の数値やboolを与えられます。
+- リアルタイム静的解析とステータスバーの**minify後推定文字数カウンター**（`/ 8,192`）を追加しました（設定`physim.analyze.enable`、既定オン）。
+- コマンド`PhySim: Create New Microcontroller Script`（HUD付き・最小構成のテンプレート作成）と`PhySim: Configure Lua Language Server Types`（同梱のStormworks / `PhySim`用`@meta`型定義を`Lua.workspace.library`へ設定）を追加しました。
+- 保存時の自動再起動（ホットリロード）を追加しました（設定`physim.autoRestartOnSave`およびコマンド`PhySim: Toggle Auto-Restart on Save`）。
+- デバッガで**条件付きブレークポイント**、**ヒットカウント条件**、**ログポイント**、および**`Globals`スコープ**（ユーザー定義グローバル変数の表示）に対応しました。
+- モニターの**Altタッチ**（右クリックまたはShift+左クリックで`isTouchedAlt`/`xAlt`/`yAlt`送信）、**ホバー時のピクセル座標・RGB表示**、および**PNGスクリーンショット保存**ボタンを追加しました。
+- `screen.drawMap`の背景描画スタイル（`Ocean` / `Grid` / `Islands`）をモニターヘッダーおよび設定`physim.map.style`から切り替えられるようにしました。
+- `PhySim.lua`にLua側からの姿勢・速度書き込みAPI（`setPose`、`setPosition`、`setRotation`、`setVelocity`、`addVelocity`、`addAngularVelocity`）を追加し、クローズドループの挙動を3Dビューに反映できるようにしました。
+- ツールバーに実行の一時停止・`+1t`/`+10t`ティック送り・実行メトリクス表示（tick数・実測TPS・処理時間）を追加しました。
+- ビルド設定`physim.build.mode`（`safe`/`smallest`）、`physim.build.targetSize`、`physim.build.autoCopyToClipboard`を追加しました。
+- 3Dパネルに**CSVシナリオの読み込み・再生**、録画のCSV書き出し、ループ再生・シークバー、**World/Localギズモ切替**（`Q`キー）、**機体追従カメラ**（`Follow camera`）、視点プリセット（`Iso`/`Top`/`Front`/`Side`）、組み込みテストモーション（水平巡航・定常旋回・姿勢振動・8の字飛行）、およびプリセットのJSON書き出し・読み込みを追加しました。
+
 ### 変更
-- Storm Lua Engineを0.4.1から0.5.1に上げました。エンジンがゲームの動きに合わせた変更のうち、スクリプトから見えるものは次のとおりです。
+- Storm Lua Engineを0.4.1から0.6.0に上げました。エンジンがゲームの動きに合わせた変更のうち、スクリプトから見えるものは次のとおりです。
   - `input`と`output`の関数を`onTick`の外で、`screen`の関数を`onDraw`の外で呼ぶとエラーになります。スクリプトのトップレベル（関数の外）で呼んだときもエラーになります。2.0.2まではトップレベルでの呼び出しはエラーになりませんでした。
   - `map.screenToMap` / `map.mapToScreen`の結果を整数に切り捨てなくなりました。ゲームで切り捨てるかどうかは確かめていません。
   - `setColor`などの色に0〜255の外の値を渡すと、0か255に丸めずに、下位8bitに折り返します。
@@ -16,6 +31,9 @@ PhySimの主な変更点です。各バージョンの詳細は[GitHub Releases]
   - `screen.getWidth` / `screen.getHeight`は小数（`96.0`など）を返します。
   - 関数に渡す引数が足りないときは、エラーにならず、何も返しません。
   - `screen.drawTextBox`の揃えの引数を省略できるようになりました。
+  - ビルド（F7）とリアルタイム静的解析でも、`input`と`output`の関数を`onTick`の外で、`screen`の関数を`onDraw`の外で呼ぶとエラーになります。`local i = input`のような別名を通した呼び出しや、`onTick`から呼ぶ関数の中での`screen`の呼び出しも、ビルドが見つけます。
+  - どこからも呼ばれない関数の中で`screen`や`input`、`output`を呼んでいても、ビルドはエラーになります。ゲームでは、呼ばれない関数はエラーになりません。使わないかもしれないライブラリの関数は`---@section 関数名`と`---@endsection`で囲んでください。使われないときはビルドから外れます。
+  - ゲームのマイコンにない`utf8`、`_VERSION`、`setfenv`、`getfenv`、`bit32`と、アドオン用の`server`などを使うと、ビルドがエラーになります。
 - デバッガで一時停止できるようになりました。次のティックの、スクリプトの最初の行で止まります。
 - `onTick`や`onDraw`の終わりを越えてステップすると、次に実行される関数の最初の行で止まるようになりました。これまではスクリプトがそのまま動き続けていました。
 - 空行やコメントの行に置いたブレークポイントは、その後ろでコードのある最初の行に移ります。後ろにコードがない行のブレークポイントは、灰色のまま理由を表示します。

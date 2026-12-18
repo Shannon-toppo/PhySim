@@ -8,7 +8,7 @@ const src = path.join(root, "node_modules", "three");
 const dst = path.join(root, "media", "three");
 
 const files = [
-  ["build/three.module.js",                       "three.module.js"],
+  ["build/three.module.min.js",                   "three.module.js"],
   ["examples/jsm/controls/OrbitControls.js",      "addons/controls/OrbitControls.js"],
   ["examples/jsm/controls/TransformControls.js",  "addons/controls/TransformControls.js"]
 ];

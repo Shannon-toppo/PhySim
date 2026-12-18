@@ -18,11 +18,12 @@ import type {
   LuaEngine, VehicleVm, LuaValue, Outcome, LogRecord, PropertyEntry,
   Breakpoint, StepMode, StackFrame, Variable, DebugValue, DebugHandle, TableEntry
 } from "@stormcat-works/storm-lua-engine" with { "resolution-mode": "import" };
-import { PhysState, ZERO_STATE, TICKS_PER_SEC } from "./physState";
+import { PhysState, ZERO_STATE, TICKS_PER_SEC, sanitizePhysState } from "./physState";
 import { PRELUDE_CHUNK, PRELUDE_SOURCE, PRELUDE_TICK } from "./prelude";
 import { ScreenRegistry, ScreenInfo, ScreenRequest, TouchState } from "./screens";
 import { ControlBoard, ControlsInfo } from "./controls";
 import { SourceRoots, chunkName, chunkFile } from "./sourceRoots";
+import { createMapProvider, MapStyle, sanitizeMapStyle } from "./mapProvider";
 
 /** Root tables the prelude reads. Both are reserved names in a user script. */
 const CONTROL_NAMESPACE = "__physim";
@@ -30,9 +31,6 @@ const HOST_NAMESPACE = "__physim_host";
 
 /** LifeBoatAPI's own default: one 3x3 monitor unless something says otherwise. */
 const DEFAULT_SCREEN: ScreenRequest = { number: 1, size: "3x3", poweredOn: true, portrait: false };
-
-/** What screen.drawMap fills with until the script picks an ocean colour. */
-const DEFAULT_OCEAN: readonly [number, number, number, number] = [20, 40, 90, 255];
 
 /**
  * Instructions one entry point (the top level, a tick phase, onDraw) may run.
@@ -85,6 +83,12 @@ export interface RunnerOptions {
   sliders?: Iterable<readonly [number, number]>;
   /** The script read a button, toggle or slider it had not read before. */
   onControls?: (controls: ControlsInfo) => void;
+  /** Fired whenever a property is written or removed (by Lua or host). */
+  onProperties?: (properties: PropertyRecord[]) => void;
+  /** Fired when Lua pushes a pose update via `PhySim:setPose` / `setVelocity`. */
+  onScriptPose?: (state: PhysState) => void;
+  /** Background map rendering style for `screen.drawMap`. Defaults to `"ocean"`. */
+  mapStyle?: MapStyle;
   /** Per-entry-point limits. The budget defaults to DEFAULT_INSTRUCTION_BUDGET, memory to the engine's default. */
   instructionBudget?: number;
   memoryBytes?: number;
@@ -98,6 +102,20 @@ export interface RunnerOptions {
  */
 /** A value a property can hold: what `simulator:setProperty` accepts. */
 export type PropertyInput = number | boolean | string;
+
+export interface PropertyRecord {
+  label: string;
+  kind: "number" | "bool" | "text";
+  value: PropertyInput;
+}
+
+export interface IoSample {
+  tick: number;
+  inputNumbers: number[];
+  inputBooleans: boolean[];
+  outputNumbers: number[];
+  outputBooleans: boolean[];
+}
 
 /** Composite channels are numbered 1..32, as in the game. */
 export const IO_CHANNELS = 32;
@@ -124,6 +142,13 @@ interface Phase {
 }
 
 const decoder = new TextDecoder("utf-8", { fatal: false });
+
+function isAllZero(bytes: Uint8Array): boolean {
+  const words = new Uint32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength >>> 2);
+  for (let i = 0; i < words.length; i++) if (words[i] !== 0) return false;
+  for (let i = words.length << 2; i < bytes.length; i++) if (bytes[i] !== 0) return false;
+  return true;
+}
 
 function int(v: number): bigint { return BigInt(Math.round(v)); }
 
@@ -152,12 +177,16 @@ export class VehicleRunner {
   private phys: PhysState = ZERO_STATE;
   private tickRate = TICKS_PER_SEC;
   private exitRequested = false;
+  /** Set by Lua's `simulator:setProperty`; flushed once the VM returns to idle. */
+  private propertiesDirty = false;
   /** Composite inputs held from outside the script, by channel. */
   private heldNumbers = new Map<number, number>();
   private heldBools = new Map<number, boolean>();
   /** Latest frame per monitor, kept to tell a changed frame from a repeat. */
   private lastFrames = new Map<number, ScreenFrame>();
   private freshFrames = new Map<number, ScreenFrame>();
+  /** Current map background rendering style for `screen.drawMap`. */
+  private mapStyle: MapStyle;
   /** A step or pause asked for and not yet stopped at; it names the next stop. */
   private pending: "step" | "pause" | null = null;
   private stopReason: StopReason = "breakpoint";
@@ -167,6 +196,7 @@ export class VehicleRunner {
   private breakable = new Map<string, number[] | string>();
 
   constructor(engine: LuaEngine, private readonly opts: RunnerOptions) {
+    this.mapStyle = sanitizeMapStyle(opts.mapStyle);
     this.roots = new SourceRoots(opts.roots, opts.files);
     this.controls = new ControlBoard(opts.sliders);
     this.controls.onChange = info => opts.onControls?.(info);
@@ -192,22 +222,12 @@ export class VehicleRunner {
       memoryBytes: opts.memoryBytes,
       properties: opts.properties,
       requireLoader: name => this.loadModule(name),
-      // There is no world here, so screen.drawMap has no terrain to show. It
-      // fills with the map's ocean colour (screen.setMapColorOcean, or PhySim
-      // 1.x's default blue) — a placeholder, but one that keeps the script
-      // running and whatever it draws on top of the map visible.
-      mapProvider: request => {
-        const [r, g, b, a] = request.colors.ocean ?? DEFAULT_OCEAN;
-        const pixels = new Uint8Array(request.width * request.height * 4);
-        for (let i = 0; i < pixels.length; i += 4) {
-          pixels[i] = r; pixels[i + 1] = g; pixels[i + 2] = b; pixels[i + 3] = a;
-        }
-        return pixels;
-      },
+      mapProvider: createMapProvider(() => this.mapStyle),
       onLog: record => this.deliverLog(record),
       bindings: {
         functions: {
           [`${HOST_NAMESPACE}.screen`]: n => this.hostScreen(toNumber(n)),
+          [`${HOST_NAMESPACE}.tickInputs`]: () => this.hostTickInputs(),
           [`${HOST_NAMESPACE}.setScreen`]: (n, size, poweredOn, portrait) => [
             int(this.screens.declareFromScript(Math.round(toNumber(n)), toText(size), poweredOn === true, portrait === true))
           ],
@@ -215,8 +235,29 @@ export class VehicleRunner {
             ...this.phys.position, ...this.phys.rotation,
             ...this.phys.velocity, ...this.phys.angularVelocity
           ],
+          [`${HOST_NAMESPACE}.setPhys`]: (...args) => {
+            if (args.length >= 12) {
+              const vals = args.slice(0, 12).map(toNumber);
+              const next = sanitizePhysState({
+                position: [vals[0], vals[1], vals[2]],
+                rotation: [vals[3], vals[4], vals[5]],
+                velocity: [vals[6], vals[7], vals[8]],
+                angularVelocity: [vals[9], vals[10], vals[11]]
+              });
+              if (next) {
+                this.phys = next;
+                this.opts.onScriptPose?.(next);
+              }
+            }
+            return [];
+          },
+          [`${HOST_NAMESPACE}.propertyChanged`]: () => {
+            // Never call back into `this.vm.properties()` synchronously from a
+            // host binding (reentrant VM call throws Busy). Defer until idle.
+            this.propertiesDirty = true;
+            return [];
+          },
           [`${HOST_NAMESPACE}.tickRate`]: () => [this.tickRate],
-          [`${HOST_NAMESPACE}.inputs`]: () => this.heldInputs(),
           // kind 0 = getIsClicked, 1 = getIsToggled, 2 = getSlider
           [`${HOST_NAMESPACE}.control`]: (kind, n) => {
             const number = toNumber(n);
@@ -242,6 +283,10 @@ export class VehicleRunner {
   // --- Inputs from the panel ------------------------------------------------
 
   setPhysState(state: PhysState): void { this.phys = state; }
+  getPhysState(): PhysState { return this.phys; }
+
+  setMapStyle(style: unknown): void { this.mapStyle = sanitizeMapStyle(style); }
+  getMapStyle(): MapStyle { return this.mapStyle; }
 
   /** Ticks per second the caller is running at; `PhySim:tickRate()` reports it. */
   setTickRate(ticksPerSecond: number): void { this.tickRate = ticksPerSecond; }
@@ -283,14 +328,33 @@ export class VehicleRunner {
     if (this.status !== "ready") throw new Error(`the runner is ${this.status}, not ready`);
     const entry = propertyEntry(label, value);
     this.vm.setProperty(entry.label, entry.value);
+    this.propertiesDirty = false;
+    this.opts.onProperties?.(this.propertyRecords());
+  }
+
+  removeProperty(label: string): boolean {
+    if (this.status !== "ready") throw new Error(`the runner is ${this.status}, not ready`);
+    if (typeof label !== "string" || label === "") return false;
+    const removed = this.vm.removeProperty(label);
+    if (removed) {
+      this.propertiesDirty = false;
+      this.opts.onProperties?.(this.propertyRecords());
+    }
+    return removed;
+  }
+
+  /** Every property and its value, with explicit kind for UI rendering. */
+  propertyRecords(): PropertyRecord[] {
+    return this.vm.properties().map(e => ({
+      label: labelText(e.label),
+      kind: e.value.kind,
+      value: e.value.kind === "text" ? decoder.decode(e.value.bytes) : e.value.value
+    }));
   }
 
   /** Every property and its value, as text labels. Text values that are not UTF-8 read lossily. */
   propertyList(): Array<{ label: string; value: PropertyInput }> {
-    return this.vm.properties().map(e => ({
-      label: labelText(e.label),
-      value: e.value.kind === "text" ? decoder.decode(e.value.bytes) : e.value.value
-    }));
+    return this.propertyRecords().map(({ label, value }) => ({ label, value }));
   }
 
   /** Press or release one of the simulator's buttons; a press flips its toggle. */
@@ -427,6 +491,11 @@ export class VehicleRunner {
     };
   }
 
+  /** Composite I/O with the current tick counter, for live panel streaming. */
+  readIoSample(): IoSample {
+    return { tick: this.ticks, ...this.readIo() };
+  }
+
   dispose(): void {
     if (this.status === "disposed") return;
     this.status = "disposed";
@@ -519,6 +588,7 @@ export class VehicleRunner {
         if (this.exitRequested) {
           this.queue = [];
           this.status = "exited";
+          this.flushProperties();
           return "completed";
         }
       }
@@ -527,7 +597,14 @@ export class VehicleRunner {
       throw err;
     }
     this.status = "ready";
+    this.flushProperties();
     return "completed";
+  }
+
+  private flushProperties(): void {
+    if (!this.propertiesDirty) return;
+    this.propertiesDirty = false;
+    this.opts.onProperties?.(this.propertyRecords());
   }
 
   private drawPhase(number: number): Phase {
@@ -554,8 +631,8 @@ export class VehicleRunner {
           if (sameSize && sameBytes(last.pixels, lease.pixels)) return;
           pixels = lease.copy();
         } else {
+          if (sameSize && isAllZero(last.pixels)) return;
           pixels = new Uint8Array(width * height * 4);
-          if (sameSize && sameBytes(last.pixels, pixels)) return;
         }
         const frame: ScreenFrame = { screen: number, width, height, pixels };
         this.lastFrames.set(number, frame);
@@ -583,8 +660,13 @@ export class VehicleRunner {
     ];
   }
 
-  private heldInputs(): LuaValue[] {
-    const out: LuaValue[] = [];
+  private hostTickInputs(): LuaValue[] {
+    const s = this.screens.get(1);
+    const t = this.screens.touch(1);
+    const out: LuaValue[] = [
+      int(s ? s.width : 32), int(s ? s.height : 32),
+      t.isTouched, t.isTouchedAlt, int(t.x), int(t.y), int(t.xAlt), int(t.yAlt)
+    ];
     for (const [channel, value] of this.heldNumbers) out.push(false, BigInt(channel), value);
     for (const [channel, value] of this.heldBools) out.push(true, BigInt(channel), value);
     return out;

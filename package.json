@@ -81,6 +81,18 @@
       {
         "command": "physim.copyMcpConfig",
         "title": "%command.copyMcpConfig.title%"
+      },
+      {
+        "command": "physim.newScript",
+        "title": "%command.newScript.title%"
+      },
+      {
+        "command": "physim.configureLuaTypes",
+        "title": "%command.configureLuaTypes.title%"
+      },
+      {
+        "command": "physim.toggleAutoRestart",
+        "title": "%command.toggleAutoRestart.title%"
       }
     ],
     "configuration": {
@@ -138,6 +150,55 @@
           "default": "_build/release",
           "scope": "resource",
           "description": "%config.physim.build.outputDirectory.description%"
+        },
+        "physim.build.mode": {
+          "type": "string",
+          "enum": [
+            "safe",
+            "smallest"
+          ],
+          "enumDescriptions": [
+            "%config.physim.build.mode.enumDescriptions.safe%",
+            "%config.physim.build.mode.enumDescriptions.smallest%"
+          ],
+          "default": "safe",
+          "description": "%config.physim.build.mode.description%"
+        },
+        "physim.build.targetSize": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0,
+          "description": "%config.physim.build.targetSize.description%"
+        },
+        "physim.build.autoCopyToClipboard": {
+          "type": "boolean",
+          "default": false,
+          "description": "%config.physim.build.autoCopyToClipboard.description%"
+        },
+        "physim.analyze.enable": {
+          "type": "boolean",
+          "default": true,
+          "description": "%config.physim.analyze.enable.description%"
+        },
+        "physim.autoRestartOnSave": {
+          "type": "boolean",
+          "default": false,
+          "description": "%config.physim.autoRestartOnSave.description%"
+        },
+        "physim.map.style": {
+          "type": "string",
+          "enum": [
+            "ocean",
+            "grid",
+            "islands"
+          ],
+          "enumDescriptions": [
+            "%config.physim.map.style.enumDescriptions.ocean%",
+            "%config.physim.map.style.enumDescriptions.grid%",
+            "%config.physim.map.style.enumDescriptions.islands%"
+          ],
+          "default": "ocean",
+          "description": "%config.physim.map.style.description%"
         }
       }
     },
@@ -250,7 +311,7 @@
     "typescript-eslint": "^8.72.2"
   },
   "dependencies": {
-    "@stormcat-works/storm-lua-engine": "0.5.1"
+    "@stormcat-works/storm-lua-engine": "0.6.0"
   },
   "overrides": {
     "@typescript-eslint/typescript-estree": {

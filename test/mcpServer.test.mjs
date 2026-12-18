@@ -479,7 +479,8 @@ test("build_script links, strips the simulator-only section and reports the size
   await assert.rejects(call("build_script", { script: "main.lua", outputDirectory: "x" }), /only applies with write true/);
   await assert.rejects(call("build_script", { script: "main.lua", write: true, outputDirectory: "." }), /overwrite a source file/);
   // A linked module is a source file too: building lib/gauge.lua's user into lib/ must not replace it.
-  const inLib = file("lib/main.lua", 'require("lib.gauge")\nfunction onTick() end\n');
+  // (It calls drawGauge from onDraw: a screen.* helper no onDraw reaches is a build error.)
+  const inLib = file("lib/main.lua", 'require("lib.gauge")\nfunction onDraw() drawGauge(0, 0, 1) end\n');
   // Its output would land on the top-level main.lua: not one of its sources, but somebody's file.
   const top = readFileSync(MAIN, "utf8");
   await assert.rejects(call("build_script", { script: inLib, write: true, outputDirectory: "." }), /main\.lua already exists; pass overwrite: true/);

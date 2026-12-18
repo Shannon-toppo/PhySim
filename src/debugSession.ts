@@ -23,6 +23,7 @@ import type { RequestName, Requests } from "./engine/protocol";
 import type { LogLine } from "./engine/runner";
 import { chunkFile, chunkName } from "./engine/sourceRoots";
 import type { ErrorPlace } from "./engine/scriptError";
+import { BUILTIN_GLOBALS, isLuaTruthy, parseHitCondition, parseLogTemplate } from "./debugConditions";
 
 /** The one Lua thread a microcontroller has. */
 const THREAD_ID = 1;
@@ -58,7 +59,17 @@ interface DapRequest extends DapMessage {
 type VariableScope =
   | { kind: "locals"; level: number }
   | { kind: "upvalues"; level: number }
+  | { kind: "globals"; level: number }
   | { kind: "table"; handle: DebugHandle };
+
+interface BreakpointMeta {
+  point: Breakpoint;
+  condition?: string;
+  hitCondition?: string;
+  hitPredicate?: (hits: number) => boolean;
+  logMessage?: string;
+  hits: number;
+}
 
 const decoder = new TextDecoder("utf-8", { fatal: false });
 
@@ -107,9 +118,11 @@ export class PhysimDebugSession {
   private launched = false;
   private ended = false;
   /** Breakpoints as last set by the client, per source file. */
-  private breakpoints = new Map<string, Breakpoint[]>();
+  private breakpoints = new Map<string, BreakpointMeta[]>();
   private scopes = new Map<number, VariableScope>();
   private nextScope = 1;
+  /** Suppresses the next `continued` event emitted by an internal conditional/logpoint auto-continue. */
+  private silentContinue = false;
 
   constructor(private readonly host: DebugHost, private readonly emit: (message: unknown) => void) {}
 
@@ -117,11 +130,19 @@ export class PhysimDebugSession {
 
   scriptStopped(reason: "breakpoint" | "step"): void {
     this.scopes.clear();
+    if (reason === "breakpoint" && this.hasFilteredBreakpoints()) {
+      void this.handleConditionalStop();
+      return;
+    }
     this.event("stopped", { reason, threadId: THREAD_ID, allThreadsStopped: true });
   }
 
   scriptContinued(): void {
     this.scopes.clear();
+    if (this.silentContinue) {
+      this.silentContinue = false;
+      return;
+    }
     this.event("continued", { threadId: THREAD_ID, allThreadsContinued: true });
   }
 
@@ -156,7 +177,14 @@ export class PhysimDebugSession {
     const m = message as DapRequest;
     if (!m || m.type !== "request" || typeof m.command !== "string") return;
     this.dispatch(m).then(
-      body => this.respond(m, true, body),
+      body => {
+        this.respond(m, true, body);
+        // Sent strictly after the response: a queueMicrotask inside async dispatch()
+        // runs BEFORE the .then() response callback, which emitted `initialized`
+        // ahead of the `initialize` response.
+        if (m.command === "initialize") this.event("initialized", {});
+        else if (m.command === "terminate") this.event("terminated", {});
+      },
       err => this.respond(m, false, undefined, err instanceof Error ? err.message : String(err))
     );
   }
@@ -165,11 +193,12 @@ export class PhysimDebugSession {
     const args = request.arguments ?? {};
     switch (request.command) {
       case "initialize":
-        // Sent after the response (queued behind it): breakpoints may now be configured.
-        queueMicrotask(() => this.event("initialized", {}));
         return {
           supportsConfigurationDoneRequest: true,
           supportsEvaluateForHovers: true,
+          supportsConditionalBreakpoints: true,
+          supportsHitConditionalBreakpoints: true,
+          supportsLogPoints: true,
           supportTerminateDebuggee: true
         };
 
@@ -204,7 +233,8 @@ export class PhysimDebugSession {
         return {
           scopes: [
             { name: "Locals", presentationHint: "locals", variablesReference: this.scope({ kind: "locals", level }), expensive: false },
-            { name: "Upvalues", variablesReference: this.scope({ kind: "upvalues", level }), expensive: false }
+            { name: "Upvalues", variablesReference: this.scope({ kind: "upvalues", level }), expensive: false },
+            { name: "Globals", variablesReference: this.scope({ kind: "globals", level }), expensive: true }
           ]
         };
       }
@@ -241,7 +271,6 @@ export class PhysimDebugSession {
       case "disconnect":
         this.ended = true;
         if (this.launched) await this.host.stop();
-        if (request.command === "terminate") queueMicrotask(() => this.event("terminated", {}));
         return undefined;
 
       default:
@@ -252,23 +281,154 @@ export class PhysimDebugSession {
   private async setBreakpoints(args: Record<string, unknown>): Promise<unknown> {
     const source = args.source as { path?: unknown } | undefined;
     const file = typeof source?.path === "string" ? source.path : undefined;
-    const wanted = Array.isArray(args.breakpoints) ? args.breakpoints as { line?: unknown }[] : [];
-    const lines = wanted.map(b => Math.round(Number(b.line))).filter(l => Number.isFinite(l) && l > 0);
+    const wanted = Array.isArray(args.breakpoints)
+      ? args.breakpoints as Array<{ line?: unknown; condition?: unknown; hitCondition?: unknown; logMessage?: unknown }>
+      : [];
+    const results: Array<{ verified: boolean; line?: number; message?: string }> = [];
+    const metas: BreakpointMeta[] = [];
+
+    for (const b of wanted) {
+      const line = Math.round(Number(b.line));
+      if (!file || !Number.isFinite(line) || line <= 0) {
+        results.push({ verified: false, ...(Number.isFinite(line) && line > 0 ? { line } : {}) });
+        continue;
+      }
+      const condition = typeof b.condition === "string" && b.condition.trim() !== "" ? b.condition.trim() : undefined;
+      const hitCondition = typeof b.hitCondition === "string" && b.hitCondition.trim() !== "" ? b.hitCondition.trim() : undefined;
+      const logMessage = typeof b.logMessage === "string" && b.logMessage !== "" ? b.logMessage : undefined;
+      let hitPredicate: ((hits: number) => boolean) | undefined;
+      if (hitCondition !== undefined) {
+        const parsed = parseHitCondition(hitCondition);
+        if (!parsed) {
+          results.push({ verified: false, line, message: `Invalid hit condition: "${hitCondition}"` });
+          continue;
+        }
+        hitPredicate = parsed;
+      }
+      metas.push({
+        point: { source: chunkName(file), line },
+        condition,
+        hitCondition,
+        hitPredicate,
+        logMessage,
+        hits: 0
+      });
+      results.push({ verified: true, line });
+    }
+
     if (file) {
-      this.breakpoints.set(file, lines.map(line => ({ source: chunkName(file), line })));
+      this.breakpoints.set(file, metas);
       // Before launch they travel with the launch itself; after it, straight to the run.
       if (this.launched && !this.ended) {
         await this.host.request("setBreakpoints", { points: this.allBreakpoints() });
       }
     }
-    // The engine matches by file and line when a line executes; it cannot say
-    // in advance whether a line holds code, so every breakpoint is accepted.
-    return { breakpoints: wanted.map((_, i) => ({ verified: file !== undefined, line: lines[i] })) };
+    return { breakpoints: results };
   }
 
   private allBreakpoints(): Breakpoint[] {
     if (this.noDebug) return [];
-    return Array.from(this.breakpoints.values()).flat();
+    return Array.from(this.breakpoints.values()).flatMap(list => list.map(m => m.point));
+  }
+
+  private hasFilteredBreakpoints(): boolean {
+    for (const list of this.breakpoints.values()) {
+      for (const m of list) {
+        if (m.condition !== undefined || m.hitPredicate !== undefined || m.logMessage !== undefined) return true;
+      }
+    }
+    return false;
+  }
+
+  private findBreakpoint(source: string, line: number): BreakpointMeta | undefined {
+    for (const list of this.breakpoints.values()) {
+      for (const m of list) {
+        if (m.point.source === source && m.point.line === line) return m;
+      }
+    }
+    return undefined;
+  }
+
+  private async handleConditionalStop(): Promise<void> {
+    if (this.ended) return;
+    let frames;
+    try {
+      frames = await this.host.request("stack", {});
+    } catch {
+      if (!this.ended) {
+        this.event("stopped", { reason: "breakpoint", threadId: THREAD_ID, allThreadsStopped: true });
+      }
+      return;
+    }
+    const top = frames[0];
+    const meta = top ? this.findBreakpoint(top.source, top.line) : undefined;
+    if (!meta || (meta.condition === undefined && meta.hitPredicate === undefined && meta.logMessage === undefined)) {
+      this.event("stopped", { reason: "breakpoint", threadId: THREAD_ID, allThreadsStopped: true });
+      return;
+    }
+
+    meta.hits++;
+    if (meta.hitPredicate && !meta.hitPredicate(meta.hits)) {
+      await this.continueSilently();
+      return;
+    }
+
+    if (meta.condition !== undefined) {
+      try {
+        const value = await this.host.request("evaluate", { expression: meta.condition, level: 0 });
+        if (!isLuaTruthy(value)) {
+          await this.continueSilently();
+          return;
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        const file = chunkFile(top.source);
+        this.event("output", {
+          category: "stderr",
+          output: `Breakpoint condition error (${meta.condition}): ${msg}\n`,
+          ...(file ? { source: { path: file }, line: top.line } : {})
+        });
+        this.event("stopped", { reason: "breakpoint", threadId: THREAD_ID, allThreadsStopped: true });
+        return;
+      }
+    }
+
+    if (meta.logMessage !== undefined) {
+      const segments = parseLogTemplate(meta.logMessage);
+      const parts: string[] = [];
+      for (const seg of segments) {
+        if (seg.kind === "text") {
+          parts.push(seg.value);
+        } else {
+          try {
+            const val = await this.host.request("evaluate", { expression: seg.expression, level: 0 });
+            parts.push(val.kind === "bytes" ? text(val.value) : formatValue(val).value);
+          } catch (err) {
+            parts.push(`<error: ${err instanceof Error ? err.message : String(err)}>`);
+          }
+        }
+      }
+      const file = chunkFile(top.source);
+      this.event("output", {
+        category: "stdout",
+        output: parts.join("") + "\n",
+        ...(file ? { source: { path: file }, line: top.line } : {})
+      });
+      await this.continueSilently();
+      return;
+    }
+
+    this.event("stopped", { reason: "breakpoint", threadId: THREAD_ID, allThreadsStopped: true });
+  }
+
+  private async continueSilently(): Promise<void> {
+    if (this.ended) return;
+    this.silentContinue = true;
+    try {
+      await this.host.request("resume", { mode: "continue" });
+    } catch {
+      this.silentContinue = false;
+    }
   }
 
   private async resume(mode: StepMode): Promise<void> {
@@ -313,11 +473,45 @@ export class PhysimDebugSession {
     // A reference from before the last continue: the values it named are gone.
     if (!scope) return [];
     if (scope.kind === "table") return this.tableEntries(scope.handle);
+    if (scope.kind === "globals") return this.globalVariables(scope.level);
     const list: Variable[] = await this.host.request(scope.kind, { level: scope.level });
     return list
       // The engine reports compiler temporaries as "(temporary)" and the like.
       .filter(v => !text(v.name).startsWith("("))
       .map(v => this.variable(text(v.name), v.value));
+  }
+
+  private async globalVariables(level: number): Promise<unknown[]> {
+    const findEnv = async (frameLevel: number): Promise<DebugHandle | null> => {
+      const ups = await this.host.request("upvalues", { level: frameLevel });
+      const env = ups.find(u => text(u.name) === "_ENV");
+      return env && env.value.kind === "table" ? env.value.handle : null;
+    };
+
+    let handle = await findEnv(level);
+    if (!handle) {
+      const frames = await this.host.request("stack", {});
+      for (const f of frames) {
+        if (f.level === level) continue;
+        handle = await findEnv(f.level);
+        if (handle) break;
+      }
+    }
+    if (!handle) return [];
+
+    const out: Array<{ name: string; value: string; type: string; variablesReference: number }> = [];
+    for (let start = 0; start < TABLE_LIMIT; start += TABLE_PAGE) {
+      const page = await this.host.request("expand", { handle, start, limit: TABLE_PAGE });
+      for (const e of page) {
+        if (e.key.kind !== "bytes") continue;
+        const name = text(e.key.value);
+        if (BUILTIN_GLOBALS.has(name) || name.startsWith("__physim")) continue;
+        out.push(this.variable(name, e.value) as { name: string; value: string; type: string; variablesReference: number });
+      }
+      if (page.length < TABLE_PAGE) break;
+    }
+    out.sort((a, b) => a.name.localeCompare(b.name));
+    return out;
   }
 
   private async tableEntries(handle: DebugHandle): Promise<unknown[]> {

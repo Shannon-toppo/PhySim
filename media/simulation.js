@@ -15,7 +15,12 @@
 
 import { TICKS_PER_SEC } from "./channels.js";
 import { integrateTick } from "./integrator.js";
-import { simBtn, recBtn, playBtn, recCountEl, timeScaleSel, readNum, writeNum } from "./dom.js";
+import { MOTION_MODES, sanitizeMotionMode, sampleMotion } from "./motions.js";
+import { CSV_HEADER, csvRow } from "./csv.js";
+import {
+  simBtn, recBtn, playBtn, playLoopEl, playScrubEl, recLoadBtn, recExportBtn,
+  recCountEl, timeScaleSel, motionModeEl, readNum, writeNum
+} from "./dom.js";
 import { targetGroup, requestRender } from "./scene.js";
 import { syncInputsFromPose } from "./pose.js";
 import { readState, sendState } from "./messaging.js";
@@ -39,9 +44,13 @@ let playing = false;
 let playIndex = 0;
 let lastPlayTime = 0;
 let playAccumulator = 0;
+let motionMode = "manual";
+let motionTick = 0;
 
 export function isSimulating() { return simulating; }
 export function isPlaying() { return playing; }
+
+export function resetMotionTick() { motionTick = 0; }
 
 /** @param {boolean} on */
 export function setSimulating(on) {
@@ -56,22 +65,28 @@ export function setSimulating(on) {
 export function toggleSimulating() { setSimulating(!simulating); }
 
 function integrateOneTick() {
-  // The math is integrator.js's; this only moves it between the gizmo, the
-  // number inputs and back. The gizmo's own angles are read unwrapped, which
-  // integrateTick's wrap makes harmless.
-  const next = integrateTick({
-    position: [targetGroup.position.x, targetGroup.position.y, targetGroup.position.z],
-    rotation: [targetGroup.rotation.x, targetGroup.rotation.y, targetGroup.rotation.z],
-    velocity: [readNum("vx"), readNum("vy"), readNum("vz")],
-    angularVelocity: [readNum("ax"), readNum("ay"), readNum("az")]
-  }, {
-    linear: [readNum("lax"), readNum("lay"), readNum("laz")],
-    angular: [readNum("aax"), readNum("aay"), readNum("aaz")]
-  });
-  writeNum("vx", next.velocity[0]); writeNum("vy", next.velocity[1]); writeNum("vz", next.velocity[2]);
-  writeNum("ax", next.angularVelocity[0]); writeNum("ay", next.angularVelocity[1]); writeNum("az", next.angularVelocity[2]);
-  targetGroup.position.set(next.position[0], next.position[1], next.position[2]);
-  targetGroup.rotation.set(next.rotation[0], next.rotation[1], next.rotation[2]);
+  const scripted = sampleMotion(motionMode, motionTick);
+  if (scripted) {
+    motionTick++;
+    applyFrame(scripted);
+  } else {
+    // The math is integrator.js's; this only moves it between the gizmo, the
+    // number inputs and back. The gizmo's own angles are read unwrapped, which
+    // integrateTick's wrap makes harmless.
+    const next = integrateTick({
+      position: [targetGroup.position.x, targetGroup.position.y, targetGroup.position.z],
+      rotation: [targetGroup.rotation.x, targetGroup.rotation.y, targetGroup.rotation.z],
+      velocity: [readNum("vx"), readNum("vy"), readNum("vz")],
+      angularVelocity: [readNum("ax"), readNum("ay"), readNum("az")]
+    }, {
+      linear: [readNum("lax"), readNum("lay"), readNum("laz")],
+      angular: [readNum("aax"), readNum("aay"), readNum("aaz")]
+    });
+    writeNum("vx", next.velocity[0]); writeNum("vy", next.velocity[1]); writeNum("vz", next.velocity[2]);
+    writeNum("ax", next.angularVelocity[0]); writeNum("ay", next.angularVelocity[1]); writeNum("az", next.angularVelocity[2]);
+    targetGroup.position.set(next.position[0], next.position[1], next.position[2]);
+    targetGroup.rotation.set(next.rotation[0], next.rotation[1], next.rotation[2]);
+  }
 
   sampleTrail();   // per tick, so a throttled rAF can't coarsen the trail
   // Both consumers want the post-integration state; read it once.
@@ -103,6 +118,10 @@ function stepSimulation() {
 
 function updateRecCount() {
   const n = recordBuffer.length;
+  playScrubEl.max = String(Math.max(0, n - 1));
+  playScrubEl.value = String(Math.min(playIndex, Math.max(0, n - 1)));
+  playScrubEl.disabled = n === 0;
+  recExportBtn.disabled = n === 0;
   if (n === 0) { recCountEl.textContent = ""; return; }
   const secs = (n / TICKS_PER_SEC).toFixed(2);
   recCountEl.textContent = playing
@@ -112,6 +131,30 @@ function updateRecCount() {
 
 function updatePlayBtn() {
   playBtn.disabled = recordBuffer.length === 0 && !playing;
+  recExportBtn.disabled = recordBuffer.length === 0;
+  playScrubEl.disabled = recordBuffer.length === 0;
+}
+
+/**
+ * Replace the playback buffer with frames parsed from a PhySim CSV scenario
+ * by the extension host, snap to frame 0, and get ready to play.
+ * @param {import("./channels.js").PhysStateLike[]} frames
+ */
+export function loadScenarioFrames(frames) {
+  if (!Array.isArray(frames) || frames.length === 0) return;
+  if (recording) setRecording(false);
+  if (simulating) setSimulating(false);
+  if (playing) setPlaying(false);
+  recordBuffer.length = 0;
+  for (const f of frames) recordBuffer.push(f);
+  playIndex = 0;
+  resetTrail();
+  applyFrame(recordBuffer[0]);
+  syncInputsFromPose();
+  sendState();
+  updateRecCount();
+  updatePlayBtn();
+  requestRender();
 }
 
 /** @param {boolean} on */
@@ -166,7 +209,15 @@ function stepPlayback() {
   let advanced = false;
   while (playAccumulator >= tickDtMs) {
     playAccumulator -= tickDtMs;
-    if (playIndex >= recordBuffer.length) { setPlaying(false); break; }
+    if (playIndex >= recordBuffer.length) {
+      if (playLoopEl.checked) {
+        playIndex = 0;
+        resetTrail();
+      } else {
+        setPlaying(false);
+        break;
+      }
+    }
     applyFrame(recordBuffer[playIndex]);
     sampleTrail();
     logTick(recordBuffer[playIndex]);   // replaying writes rows too
@@ -212,7 +263,51 @@ for (const s of TIME_SCALES) {
 setTimeScale(sanitizeTimeScale(timeScaleSel.dataset.initial), false);
 timeScaleSel.addEventListener("change", () => setTimeScale(timeScaleSel.value, true));
 
+for (const m of MOTION_MODES) {
+  const opt = document.createElement("option");
+  opt.value = m.id;
+  opt.textContent = m.label;
+  opt.title = m.description;
+  motionModeEl.append(opt);
+}
+motionModeEl.addEventListener("change", () => {
+  motionMode = sanitizeMotionMode(motionModeEl.value);
+  motionTick = 0;
+  if (motionMode !== "manual") {
+    const first = sampleMotion(motionMode, 0);
+    if (first) {
+      resetTrail();
+      applyFrame(first);
+      syncInputsFromPose();
+      sendState();
+      requestRender();
+    }
+  }
+});
+
 // toolbar buttons owned by this module
 simBtn.addEventListener("click", () => setSimulating(!simulating));
 recBtn.addEventListener("click", () => setRecording(!recording));
 playBtn.addEventListener("click", () => setPlaying(!playing));
+recLoadBtn.addEventListener("click", () => vscode.postMessage({ type: "scenarioLoadRequest" }));
+recExportBtn.addEventListener("click", () => {
+  if (recordBuffer.length === 0) return;
+  const scale = getTimeScale();
+  const rows = [CSV_HEADER];
+  for (let i = 0; i < recordBuffer.length; i++) {
+    const t = i / TICKS_PER_SEC;
+    rows.push(csvRow(i, t, t, scale, recordBuffer[i]));
+  }
+  vscode.postMessage({ type: "recExport", rows });
+});
+playScrubEl.addEventListener("input", () => {
+  if (recordBuffer.length === 0) return;
+  const idx = Math.max(0, Math.min(recordBuffer.length - 1, Math.round(Number(playScrubEl.value) || 0)));
+  playIndex = idx;
+  resetTrail();
+  applyFrame(recordBuffer[idx]);
+  syncInputsFromPose();
+  sendState();
+  updateRecCount();
+  requestRender();
+});

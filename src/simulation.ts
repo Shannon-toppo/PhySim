@@ -9,11 +9,14 @@
 
 import type { Breakpoint } from "@stormcat-works/storm-lua-engine" with { "resolution-mode": "import" };
 import { EngineSession } from "./engine/session";
+import type { RunMetrics } from "./engine/protocol";
 import type { ErrorPlace } from "./engine/scriptError";
 import { PhysState, ZERO_STATE, sanitizeTimeScale } from "./engine/physState";
-import type { LogLine, ScreenFrame } from "./engine/runner";
+import type { IoSample, LogLine, PropertyInput, PropertyRecord, ScreenFrame } from "./engine/runner";
+import { IO_CHANNELS } from "./engine/runner";
 import { ScreenInfo, ScreenRequest, TouchState, sanitizeScreenRequest } from "./engine/screens";
 import { ControlsInfo, NO_CONTROLS, controlNumber, sliderValue } from "./engine/controls";
+import { MapStyle, sanitizeMapStyle } from "./engine/mapProvider";
 
 export interface RunRequest {
   /** Absolute path of the script to run. */
@@ -21,6 +24,8 @@ export interface RunRequest {
   /** Directories `require` searches, in precedence order. */
   roots: string[];
   breakpoints?: Breakpoint[];
+  /** Optional initial properties discovered statically (overridden by user-edited values). */
+  discoveredProperties?: Readonly<Record<string, PropertyInput>>;
 }
 
 export type EndReason = "error" | "exit" | "crash" | "stopped";
@@ -43,6 +48,25 @@ export class Simulation {
 
   /** Where the panel's sliders stand. Kept across runs, like the pose: a slider stays where it was left. */
   private sliders = new Map<number, number>();
+  /** User-edited properties kept across runs (like sliders). */
+  private userProperties = new Map<string, PropertyInput>();
+  /** Latest property list reported by the active run. */
+  private properties: PropertyRecord[] = [];
+  /** Direct composite input holds kept across runs. */
+  private heldNumbers = new Map<number, number>();
+  private heldBools = new Map<number, boolean>();
+  /** Latest I/O sample from the active run. */
+  private lastIo: IoSample | null = null;
+  /** Latest runtime metrics from the active run. */
+  private metrics: RunMetrics | null = null;
+  /** Background map style for `screen.drawMap`. */
+  private mapStyle: MapStyle = "ocean";
+  /** Whether the panel is currently subscribed to per-tick I/O streaming. */
+  private ioStream = false;
+  /** Files loaded by the current run (entry + required modules), for hot reload. */
+  private loadedFiles: string[] = [];
+  /** The entry file of the current run (for hot reload). */
+  private currentEntry: string | null = null;
   /** The buttons and sliders the current run's script reads. */
   private controls: ControlsInfo = NO_CONTROLS;
   /** What onControls last reported, so that it speaks only when the controls on show really change. */
@@ -50,6 +74,14 @@ export class Simulation {
 
   /** The script read a button or slider it had not read before, or the run that used them is gone. */
   onControls: ((controls: ControlsInfo) => void) | null = null;
+  /** Composite I/O samples (for the live outputs panel & graph). */
+  onIo: ((samples: IoSample[]) => void) | null = null;
+  /** The active run's properties changed. */
+  onProperties: ((properties: PropertyRecord[]) => void) | null = null;
+  /** Lua pushed a pose update via `PhySim:setPose` / `setVelocity`. */
+  onScriptPose: ((state: PhysState) => void) | null = null;
+  /** Periodic tick/TPS/duration/pause telemetry. */
+  onMetrics: ((metrics: RunMetrics | null) => void) | null = null;
   /** The monitor set changed (a run started, setScreen, the panel's controls). */
   onScreenConfig: ((screens: ScreenInfo[]) => void) | null = null;
   /** Monitors whose picture changed. */
@@ -64,6 +96,10 @@ export class Simulation {
 
   isRunning(): boolean { return this.session !== null; }
 
+  /** Files executed by the current run (entry + required modules). */
+  getLoadedFiles(): string[] { return [...this.loadedFiles]; }
+  getCurrentEntry(): string | null { return this.currentEntry; }
+
   /** The live run, for the debugger's requests. */
   current(): EngineSession | null { return this.session; }
 
@@ -72,9 +108,25 @@ export class Simulation {
     await this.dispose();
     this.screens = [];
     this.frames.clear();
+    this.lastIo = null;
+    this.metrics = null;
+    this.properties = [];
+    this.loadedFiles = [request.entry];
+    this.currentEntry = request.entry;
     // The user's own run always has the panel; the events that follow replace the agent's pictures.
     this.showingMirror = false;
     this.setControls(NO_CONTROLS);
+
+    // Seed properties: statically discovered defaults first, then user overrides on top.
+    const mergedProps: Record<string, PropertyInput> = {};
+    const setProp = (k: string, v: PropertyInput) => {
+      Object.defineProperty(mergedProps, k, { value: v, enumerable: true, configurable: true, writable: true });
+    };
+    if (request.discoveredProperties) {
+      for (const [k, v] of Object.entries(request.discoveredProperties)) setProp(k, v);
+    }
+    for (const [k, v] of this.userProperties) setProp(k, v);
+
     const session = new EngineSession(
       {
         entry: request.entry,
@@ -83,12 +135,21 @@ export class Simulation {
         timeScale: this.timeScale,
         phys: this.phys,
         sliders: Array.from(this.sliders),
-        breakpoints: request.breakpoints ?? []
+        breakpoints: request.breakpoints ?? [],
+        properties: mergedProps,
+        heldNumbers: Array.from(this.heldNumbers),
+        heldBools: Array.from(this.heldBools),
+        mapStyle: this.mapStyle,
+        ioStream: this.ioStream
       },
       {
         // Each handler checks it still belongs to the current run: a message
         // already in flight from a replaced worker must not repaint the panel.
-        started: files => { if (this.session === session) this.onStarted?.(request.entry, files); },
+        started: files => {
+          if (this.session !== session) return;
+          this.loadedFiles = files;
+          this.onStarted?.(request.entry, files);
+        },
         screens: screens => {
           if (this.session !== session) return;
           this.screens = screens;
@@ -103,6 +164,26 @@ export class Simulation {
           this.onFrames?.(frames);
         },
         controls: controls => { if (this.session === session) this.setControls(controls); },
+        io: samples => {
+          if (this.session !== session || samples.length === 0) return;
+          this.lastIo = samples[samples.length - 1];
+          this.onIo?.(samples);
+        },
+        properties: properties => {
+          if (this.session !== session) return;
+          this.properties = properties;
+          this.onProperties?.(properties);
+        },
+        scriptPose: state => {
+          if (this.session !== session) return;
+          this.phys = state;
+          this.onScriptPose?.(state);
+        },
+        metrics: metrics => {
+          if (this.session !== session) return;
+          this.metrics = metrics;
+          this.onMetrics?.(metrics);
+        },
         log: line => { if (this.session === session) this.onLog?.(line); },
         stopped: reason => { if (this.session === session) this.onStopped?.(reason); },
         continued: () => { if (this.session === session) this.onContinued?.(); },
@@ -111,6 +192,10 @@ export class Simulation {
           // The monitors keep their last picture: what the script had drawn
           // when it failed is usually the thing worth looking at.
           this.session = null;
+          this.currentEntry = null;
+          this.loadedFiles = [];
+          this.metrics = null;
+          this.onMetrics?.(null);
           // Nothing reads the buttons any more; left on screen they would look alive.
           this.setControls(NO_CONTROLS);
           this.onEnded?.(reason, message, where);
@@ -126,8 +211,15 @@ export class Simulation {
     await this.dispose();
     this.screens = [];
     this.frames.clear();
+    this.lastIo = null;
+    this.metrics = null;
+    this.properties = [];
+    this.loadedFiles = [];
+    this.currentEntry = null;
     this.setControls(NO_CONTROLS);
     this.onScreenConfig?.([]);
+    this.onProperties?.([]);
+    this.onMetrics?.(null);
     this.onEnded?.("stopped");
     // The panel is free again: an agent's run that was hidden behind this one comes back.
     this.presentMirror();
@@ -158,6 +250,92 @@ export class Simulation {
 
   setTouch(screen: number, touch: TouchState): void {
     this.session?.setTouch(screen, touch);
+  }
+
+  // --- Properties, direct I/O holds, map style, pause/step & metrics ----------
+
+  getProperties(): PropertyRecord[] { return this.properties; }
+  getLastIo(): IoSample | null { return this.lastIo; }
+  getMetrics(): RunMetrics | null { return this.metrics; }
+  getMapStyle(): MapStyle { return this.mapStyle; }
+
+  getHeldInputs(): { numbers: Array<[number, number]>; booleans: Array<[number, boolean]> } {
+    return {
+      numbers: Array.from(this.heldNumbers.entries()).sort((a, b) => a[0] - b[0]),
+      booleans: Array.from(this.heldBools.entries()).sort((a, b) => a[0] - b[0])
+    };
+  }
+
+  setProperty(label: string, value: PropertyInput): void {
+    if (typeof label !== "string" || label === "") return;
+    if (typeof value === "number" && !Number.isFinite(value)) return;
+    if (typeof value !== "number" && typeof value !== "boolean" && typeof value !== "string") return;
+    this.userProperties.set(label, value);
+    this.session?.setProperty(label, value);
+  }
+
+  /**
+   * Populate statically discovered properties asynchronously after launch without
+   * overwriting values already set by the user or the running script.
+   */
+  seedDiscoveredProperties(entry: string, properties: Readonly<Record<string, PropertyInput>>): void {
+    if (!this.session || this.currentEntry !== entry) return;
+    const existing = new Set(this.properties.map(p => p.label));
+    for (const [label, value] of Object.entries(properties)) {
+      if (!label || this.userProperties.has(label) || existing.has(label)) continue;
+      this.session.setProperty(label, value);
+    }
+  }
+
+  removeProperty(label: string): void {
+    if (typeof label !== "string" || label === "") return;
+    this.userProperties.delete(label);
+    this.session?.removeProperty(label);
+  }
+
+  holdInputNumber(channel: number, value: number | null): void {
+    if (!Number.isInteger(channel) || channel < 1 || channel > IO_CHANNELS) return;
+    if (value === null) {
+      this.heldNumbers.delete(channel);
+      this.session?.holdInputNumber(channel, null);
+      return;
+    }
+    if (typeof value !== "number" || !Number.isFinite(value)) return;
+    this.heldNumbers.set(channel, value);
+    this.session?.holdInputNumber(channel, value);
+  }
+
+  holdInputBool(channel: number, value: boolean | null): void {
+    if (!Number.isInteger(channel) || channel < 1 || channel > IO_CHANNELS) return;
+    if (value === null) {
+      this.heldBools.delete(channel);
+      this.session?.holdInputBool(channel, null);
+      return;
+    }
+    if (typeof value !== "boolean") return;
+    this.heldBools.set(channel, value);
+    this.session?.holdInputBool(channel, value);
+  }
+
+  setMapStyle(style: unknown): void {
+    const next = sanitizeMapStyle(style);
+    if (next === this.mapStyle) return;
+    this.mapStyle = next;
+    this.session?.setMapStyle(next);
+  }
+
+  setIoStream(enabled: boolean): void {
+    this.ioStream = enabled;
+    this.session?.setIoStream(enabled);
+  }
+
+  setPaused(paused: boolean): void {
+    this.session?.setPaused(paused);
+  }
+
+  stepTicks(count: number): void {
+    const n = Math.max(1, Math.min(600, Math.round(Number(count) || 1)));
+    this.session?.stepTicks(n);
   }
 
   // --- Buttons and sliders ----------------------------------------------------

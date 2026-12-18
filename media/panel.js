@@ -17,24 +17,32 @@
 // keyboard shortcuts, extension→webview messages, input events, and the
 // render loop.
 
+import { vscode } from "./vscodeApi.js";
 import {
-  modeButtons, resetBtn, sliders, numInputs, poseInputs, sidebarToggleBtn,
+  modeButtons, spaceToggleBtn, resetBtn, sliders, numInputs, poseInputs, sidebarToggleBtn,
+  vizFollowEl, camIsoBtn, camTopBtn, camFrontBtn, camSideBtn,
+  runBarEl, runPauseBtn, runStep1Btn, runStep10Btn, runMetricsEl,
   viewport, monitorsSection, monitorsResizer,
   SLIDER_KEYS, POSE_KEYS, syncSliderFromNum, syncNumFromSlider
 } from "./dom.js";
 import {
   scene, renderer, camera, orbit, transform, targetGroup,
-  updateLabels, flushResize, onRenderRequest, requestRender
+  updateLabels, flushResize, onRenderRequest, requestRender,
+  setFollowCamera, updateFollowCamera, setCameraView
 } from "./scene.js";
 import { syncPoseFromInputs, syncInputsFromPose } from "./pose.js";
 import { scheduleSend, sendState } from "./messaging.js";
 import { requestScreens } from "./monitorMessaging.js";
-import { applyScreenConfig, applyScreenPixels } from "./mcScreen.js";
+import { applyScreenConfig, applyScreenPixels, applyMapStyle } from "./mcScreen.js";
 import { applyControlsConfig } from "./controls.js";
-import { isSimulating, isPlaying, setSimulating, toggleSimulating, step } from "./simulation.js";
+import {
+  isSimulating, isPlaying, setSimulating, toggleSimulating, step,
+  loadScenarioFrames, resetMotionTick
+} from "./simulation.js";
 import { renderPresetList, applyPresetState } from "./presets.js";
 import { updateVisuals, resetTrail } from "./visuals.js";
 import { applyCsvState, applyCsvDialog } from "./logging.js";
+import { applyIoSamples, applyProperties, applyHeldInputs, clearIoHistory } from "./ioPanel.js";
 
 // --- Mode buttons / reset ----------------------------------------------------
 /** @param {string} mode */
@@ -45,8 +53,54 @@ function setMode(mode) {
 }
 modeButtons.forEach(b => b.addEventListener("click", () => setMode(b.dataset.mode ?? "translate")));
 
+/** @type {"world" | "local"} */
+let gizmoSpace = "world";
+function toggleGizmoSpace() {
+  gizmoSpace = gizmoSpace === "world" ? "local" : "world";
+  transform.setSpace(gizmoSpace);
+  spaceToggleBtn.textContent = gizmoSpace === "local" ? "Local" : "World";
+  spaceToggleBtn.classList.toggle("active", gizmoSpace === "local");
+  requestRender();
+}
+spaceToggleBtn.addEventListener("click", toggleGizmoSpace);
+
+vizFollowEl.addEventListener("change", () => setFollowCamera(vizFollowEl.checked));
+camIsoBtn.addEventListener("click", () => setCameraView("iso"));
+camTopBtn.addEventListener("click", () => setCameraView("top"));
+camFrontBtn.addEventListener("click", () => setCameraView("front"));
+camSideBtn.addEventListener("click", () => setCameraView("side"));
+
+// --- Script run pause / step / metrics ----------------------------------------
+let runPaused = false;
+/** @param {{ tick: number, tps: number, tickMs: number, paused: boolean } | null} m */
+function applyMetrics(m) {
+  if (!m) {
+    runPaused = false;
+    runBarEl.classList.add("hidden");
+    runMetricsEl.textContent = "";
+    return;
+  }
+  runBarEl.classList.remove("hidden");
+  runPaused = m.paused === true;
+  runPauseBtn.textContent = runPaused ? "▶" : "⏸";
+  runPauseBtn.classList.toggle("active", runPaused);
+  runPauseBtn.title = runPaused ? "Resume microcontroller ticks" : "Pause microcontroller ticks";
+  const tpsText = runPaused ? "PAUSED" : `${m.tps.toFixed(1)} TPS`;
+  runMetricsEl.textContent = `T${m.tick} · ${tpsText} · ${m.tickMs.toFixed(2)}ms`;
+}
+runPauseBtn.addEventListener("click", () => {
+  vscode.postMessage({ type: "runSetPaused", paused: !runPaused });
+});
+runStep1Btn.addEventListener("click", () => {
+  vscode.postMessage({ type: "runStepTicks", count: 1 });
+});
+runStep10Btn.addEventListener("click", () => {
+  vscode.postMessage({ type: "runStepTicks", count: 10 });
+});
+
 function resetGizmo() {
   setSimulating(false);
+  resetMotionTick();
   targetGroup.position.set(0, 0, 0);
   targetGroup.rotation.set(0, 0, 0);
   for (const k of SLIDER_KEYS) {
@@ -140,9 +194,10 @@ window.addEventListener("resize", () => {
 
 // --- Keyboard shortcuts inside the panel --------------------------------------
 window.addEventListener("keydown", e => {
-  if (e.target instanceof HTMLInputElement) return;
+  if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
   if (e.key === "w" || e.key === "W") setMode("translate");
   else if (e.key === "e" || e.key === "E") setMode("rotate");
+  else if (e.key === "q" || e.key === "Q") toggleGizmoSpace();
   else if (e.key === "r" || e.key === "R") resetGizmo();
   else if (e.key === "h" || e.key === "H") setSidebarVisible(!sidebarVisible);
   else if (e.key === " ") { e.preventDefault(); toggleSimulating(); }
@@ -158,12 +213,26 @@ window.addEventListener("message", e => {
   // An AI agent's run, mirrored by the host: its pose replaces whatever the
   // panel was doing — a running Simulate would only fight it.
   else if (msg.type === "mirrorPose") { setSimulating(false); applyPresetState(msg.state, true); }
+  // Closed-loop pose written by Lua (`PhySim:setPose` / `setVelocity`): apply
+  // to gizmo and trail without echoing back an infinite state loop.
+  else if (msg.type === "scriptPose") {
+    setSimulating(false);
+    applyPresetState(msg.state, true, false);
+  }
+  else if (msg.type === "scenarioLoaded") loadScenarioFrames(Array.isArray(msg.frames) ? msg.frames : []);
   else if (msg.type === "csvState") applyCsvState(msg);
   else if (msg.type === "csvDialog") applyCsvDialog();
   // The microcontroller's monitors, rasterised by the engine in the host.
   else if (msg.type === "screenConfig") applyScreenConfig(Array.isArray(msg.screens) ? msg.screens : []);
   else if (msg.type === "screenPixels") applyScreenPixels(Array.isArray(msg.frames) ? msg.frames : []);
   else if (msg.type === "controlsConfig") applyControlsConfig(msg.controls, msg.readOnly === true);
+  else if (msg.type === "mapStyle") applyMapStyle(msg.style);
+  // Composite outputs, live properties, direct inputs & runtime metrics.
+  else if (msg.type === "ioSamples") applyIoSamples(Array.isArray(msg.samples) ? msg.samples : []);
+  else if (msg.type === "ioReset") clearIoHistory();
+  else if (msg.type === "propertiesConfig") applyProperties(Array.isArray(msg.properties) ? msg.properties : []);
+  else if (msg.type === "heldInputsConfig") applyHeldInputs(msg.held);
+  else if (msg.type === "runMetrics") applyMetrics(msg.metrics ?? null);
 });
 
 // --- Input events --------------------------------------------------------------
@@ -217,6 +286,7 @@ function loop() {
   flushResize();        // apply a pending resize before drawing, never after
   step();               // simulation or playback, whichever is active
   updateVisuals();      // trail sample + velocity arrow
+  updateFollowCamera(); // track moving target when Follow camera is on
   orbit.update();
   updateLabels();
   renderer.render(scene, camera);

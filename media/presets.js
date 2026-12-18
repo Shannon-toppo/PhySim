@@ -5,6 +5,7 @@
 import { vscode } from "./vscodeApi.js";
 import {
   presetNameEl, presetListEl, presetSaveBtn, presetLoadBtn, presetDeleteBtn,
+  presetExportBtn, presetImportBtn,
   numInputs, SLIDER_KEYS, syncSliderFromNum
 } from "./dom.js";
 import { targetGroup, requestRender } from "./scene.js";
@@ -41,8 +42,10 @@ function isTriple(v) {
  * @param {import("./channels.js").PhysStateLike | undefined} s
  * @param {boolean} [keepTrail] true for a mirrored pose: the agent moves the
  *   vehicle step by step, and the trail is how that movement shows.
+ * @param {boolean} [echo] false for Lua closed-loop poses (`scriptPose`) so
+ *   the panel updates its display without echoing a stale pose back to Lua.
  */
-export function applyPresetState(s, keepTrail = false) {
+export function applyPresetState(s, keepTrail = false, echo = true) {
   if (!s || !isTriple(s.position) || !isTriple(s.rotation) || !isTriple(s.velocity) || !isTriple(s.angularVelocity)) return;
   if (!keepTrail) resetTrail();   // loading a preset teleports; the old path would draw a jump
   targetGroup.position.set(s.position[0], s.position[1], s.position[2]);
@@ -55,7 +58,7 @@ export function applyPresetState(s, keepTrail = false) {
   numInputs.az.value = String(s.angularVelocity[2]);
   for (const k of SLIDER_KEYS) syncSliderFromNum(k);
   syncInputsFromPose();
-  scheduleSend();
+  if (echo) scheduleSend();
   requestRender();
 }
 
@@ -73,6 +76,12 @@ presetDeleteBtn.addEventListener("click", () => {
   const name = presetListEl.value;
   if (!name) return;
   vscode.postMessage({ type: "presetDelete", name });
+});
+presetExportBtn.addEventListener("click", () => {
+  vscode.postMessage({ type: "presetExport" });
+});
+presetImportBtn.addEventListener("click", () => {
+  vscode.postMessage({ type: "presetImport" });
 });
 presetNameEl.addEventListener("keydown", e => {
   if (e.key === "Enter") presetSaveBtn.click();

@@ -9,7 +9,7 @@
 
 import * as path from "path";
 import type {
-  Compiler, Diagnostic, ProjectCompileResult
+  CompileMode, Compiler, Diagnostic, ProjectCompileOptions, ProjectCompileResult, SearchMode
 } from "@stormcat-works/storm-lua-engine/compiler" with { "resolution-mode": "import" };
 import { SourceRoots } from "./engine/sourceRoots";
 
@@ -31,6 +31,12 @@ export interface BuildRequest {
   roots: readonly string[];
   /** false = link and strip only, keeping the code readable. */
   minify: boolean;
+  /** Optimization aggressiveness when minifying ("safe" default, or "smallest"). */
+  mode?: CompileMode;
+  /** Optional target character budget (e.g. 8192); 0 or omitted disables target search. */
+  targetSize?: number;
+  /** Search strategy ("exhaustive" default for release builds, "fast" for live estimates). */
+  searchMode?: SearchMode;
 }
 
 export interface BuildProblem {
@@ -84,12 +90,19 @@ export interface CollectedProject {
 const decoder = new TextDecoder("utf-8");
 
 /** The entry and everything reachable from it through literal `require`s. */
-export function collectProject(entry: string, roots: readonly string[], files: BuildFiles): CollectedProject {
+export function collectProject(
+  entry: string,
+  roots: readonly string[],
+  files: BuildFiles,
+  entrySource?: string
+): CollectedProject {
   const resolver = new SourceRoots(roots, files);
   // A key no `require` can spell (module names never contain a slash), so the
   // entry cannot collide with a module of the same base name.
   const entryKey = `/${path.basename(entry)}`;
-  const modules: Record<string, string> = { [entryKey]: decoder.decode(files.read(entry)) };
+  const modules: Record<string, string> = {
+    [entryKey]: entrySource !== undefined ? entrySource : decoder.decode(files.read(entry))
+  };
   const sources: Record<string, string> = { [entryKey]: entry };
   const queue = [entryKey];
   while (queue.length > 0) {
@@ -109,6 +122,18 @@ export function collectProject(entry: string, roots: readonly string[], files: B
   return { entryKey, modules, files: sources };
 }
 
+/**
+ * A diagnostic about the compiler's own LifeBoat loader rather than the user's
+ * code. Engine 0.6.0 reports `local function "require" is never read.`
+ * (`unused-local`, with no module and no position) on every build in which no
+ * `require` survives — which is every script that only requires PhySim inside
+ * `__LB_SIMULATOR_ONLY__`. A warning in the user's own code always names its
+ * module.
+ */
+export function isLoaderNoise(d: Diagnostic): boolean {
+  return d.code === "unused-local" && d.module === undefined && /"require"/.test(d.message);
+}
+
 function toProblem(d: Diagnostic, project: CollectedProject): BuildProblem {
   return {
     severity: d.severity,
@@ -123,12 +148,26 @@ function toProblem(d: Diagnostic, project: CollectedProject): BuildProblem {
 
 export function buildScript(compiler: Compiler, request: BuildRequest, files: BuildFiles): BuildOutcome {
   const project = collectProject(request.entry, request.roots, files);
+  const compileOpts: ProjectCompileOptions = {
+    // game: the output must run where pcall, print and require do not exist.
+    environment: "game",
+    minify: request.minify,
+    ...(request.mode ? { mode: request.mode } : {}),
+    ...(request.searchMode ? { searchMode: request.searchMode } : {}),
+    ...(typeof request.targetSize === "number" && request.targetSize > 0
+      ? { targetSize: Math.floor(request.targetSize) }
+      : {})
+  };
   const result: ProjectCompileResult = compiler.buildLifeboat(
     { entry: project.entryKey, modules: project.modules },
-    // game: the output must run where pcall, print and require do not exist.
-    { environment: "game", minify: request.minify }
+    compileOpts
   );
-  const problems = (result.diagnostics ?? []).map(d => toProblem(d, project));
+  // The compiler stops calls in the wrong phase itself (since engine 0.6.0:
+  // input.* / output.* outside onTick and screen.* outside onDraw are errors).
+  const problems = (result.diagnostics ?? [])
+    .filter(d => !isLoaderNoise(d))
+    .map(d => toProblem(d, project));
+
   if (!result.ok || result.code === undefined) {
     if (!problems.some(p => p.severity === "error")) {
       problems.push({ severity: "error", message: result.error ?? "the build failed without a diagnostic" });

@@ -21,6 +21,8 @@ export const monitorAddEl = /** @type {HTMLButtonElement} */ (mustGet("monitor-a
 // "True colour", named as in 1.x: on (the default) shows the setColor values,
 // off shows LifeBoatAPI's colour lift (gamma.js). Display only.
 export const monitorTrueColourEl = /** @type {HTMLInputElement} */ (mustGet("monitor-truecolour"));
+// Background map style for screen.drawMap (ocean / grid / islands).
+export const monitorMapStyleEl = /** @type {HTMLSelectElement} */ (mustGet("monitor-map-style"));
 // The simulator's buttons and sliders, below the monitors (controls.js).
 // Starts hidden; shown while the running script reads any.
 export const controlsSection = mustGet("controls");

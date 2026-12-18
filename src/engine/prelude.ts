@@ -128,6 +128,7 @@ simulator = {
             error("Stormworks properties must be Numbers, Strings or Booleans, when you tried to set property: " .. tostring(label), 2)
         end
         ctl.setProperty(tostring(label), value)
+        if host.propertyChanged then host.propertyChanged() end
     end,
 
     setScreen = function(self, screenNumber, screenSize, poweredOn, portrait)

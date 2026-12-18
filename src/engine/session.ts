@@ -8,11 +8,12 @@
 
 import { Worker } from "worker_threads";
 import * as path from "path";
-import type { FromWorker, ToWorker, Requests, RequestName, StartOptions } from "./protocol";
+import type { FromWorker, ToWorker, Requests, RequestName, StartOptions, RunMetrics } from "./protocol";
 import type { PhysState } from "./physState";
-import type { LogLine, ScreenFrame } from "./runner";
+import type { IoSample, LogLine, PropertyInput, PropertyRecord, ScreenFrame } from "./runner";
 import type { ScreenInfo, ScreenRequest, TouchState } from "./screens";
 import type { ControlsInfo } from "./controls";
+import type { MapStyle } from "./mapProvider";
 import { placeOf, type ErrorPlace } from "./scriptError";
 
 export interface SessionEvents {
@@ -20,6 +21,10 @@ export interface SessionEvents {
   screens?(screens: ScreenInfo[]): void;
   frames?(frames: ScreenFrame[]): void;
   controls?(controls: ControlsInfo): void;
+  io?(samples: IoSample[]): void;
+  properties?(properties: PropertyRecord[]): void;
+  scriptPose?(state: PhysState): void;
+  metrics?(metrics: RunMetrics): void;
   log?(line: LogLine): void;
   stopped?(reason: "breakpoint" | "step"): void;
   continued?(): void;
@@ -40,7 +45,12 @@ export class EngineSession {
   private screens: ScreenInfo[] = [];
 
   constructor(options: StartOptions, private readonly events: SessionEvents) {
-    this.worker = new Worker(path.join(__dirname, "worker.js"));
+    // execArgv: [] — a worker inherits the host's execArgv, and an extension
+    // host started by F5 carries --inspect-brk. Since VSCode 1.151 (Node 24)
+    // a worker that inherits it stops on its first line waiting for a
+    // debugger that never comes: no message, no error, no exit. The engine
+    // needs none of the host's flags. Same in analyzeRunner.ts and buildRunner.ts.
+    this.worker = new Worker(path.join(__dirname, "worker.js"), { execArgv: [] });
     this.worker.on("message", (msg: FromWorker) => this.onMessage(msg));
     this.worker.on("error", err => this.finish("crash", err.message));
     this.worker.on("exit", code => {
@@ -62,6 +72,14 @@ export class EngineSession {
   setTimeScale(scale: number): void { this.send({ type: "timeScale", scale }); }
   setButton(number: number, pressed: boolean): void { this.send({ type: "button", number, pressed }); }
   setSlider(number: number, value: number): void { this.send({ type: "slider", number, value }); }
+  setProperty(label: string, value: PropertyInput): void { this.send({ type: "setProperty", label, value }); }
+  removeProperty(label: string): void { this.send({ type: "removeProperty", label }); }
+  holdInputNumber(channel: number, value: number | null): void { this.send({ type: "holdInputNumber", channel, value }); }
+  holdInputBool(channel: number, value: boolean | null): void { this.send({ type: "holdInputBool", channel, value }); }
+  setMapStyle(style: MapStyle): void { this.send({ type: "setMapStyle", style }); }
+  setIoStream(enabled: boolean): void { this.send({ type: "setIoStream", enabled }); }
+  setPaused(paused: boolean): void { this.send({ type: "setPaused", paused }); }
+  stepTicks(count: number): void { this.send({ type: "stepTicks", count }); }
   /** Ask for the monitor layout and every current frame again. */
   replay(): void { this.send({ type: "replay" }); }
 
@@ -94,6 +112,10 @@ export class EngineSession {
       case "screens": this.screens = msg.screens; this.events.screens?.(msg.screens); return;
       case "frames": this.events.frames?.(msg.frames); return;
       case "controls": this.events.controls?.(msg.controls); return;
+      case "io": this.events.io?.(msg.samples); return;
+      case "properties": this.events.properties?.(msg.properties); return;
+      case "scriptPose": this.events.scriptPose?.(msg.state); return;
+      case "metrics": this.events.metrics?.(msg.metrics); return;
       case "log": this.events.log?.(msg.line); return;
       case "stopped": this.events.stopped?.(msg.reason); return;
       case "continued": this.events.continued?.(); return;

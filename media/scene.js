@@ -160,6 +160,59 @@ transform.addEventListener("dragging-changed", e => { orbit.enabled = !e.value; 
 orbit.addEventListener("change", requestRender);
 transform.addEventListener("change", requestRender);
 
+// --- Follow camera & view presets --------------------------------------------
+let followCamera = false;
+const lastTargetPos = targetGroup.position.clone();
+
+/** @param {boolean} on */
+export function setFollowCamera(on) {
+  followCamera = on;
+  lastTargetPos.copy(targetGroup.position);
+  if (on) {
+    const delta = targetGroup.position.clone().sub(orbit.target);
+    orbit.target.copy(targetGroup.position);
+    camera.position.add(delta);
+    orbit.update();
+    requestRender();
+  }
+}
+
+/** Called each rendered frame so a moving target never flies off-screen when Follow is on. */
+export function updateFollowCamera() {
+  if (!followCamera) {
+    lastTargetPos.copy(targetGroup.position);
+    return;
+  }
+  const dx = targetGroup.position.x - lastTargetPos.x;
+  const dy = targetGroup.position.y - lastTargetPos.y;
+  const dz = targetGroup.position.z - lastTargetPos.z;
+  if (dx !== 0 || dy !== 0 || dz !== 0) {
+    orbit.target.x += dx;
+    orbit.target.y += dy;
+    orbit.target.z += dz;
+    camera.position.x += dx;
+    camera.position.y += dy;
+    camera.position.z += dz;
+    lastTargetPos.copy(targetGroup.position);
+  }
+}
+
+/**
+ * Snap the camera around the current target (preserving follow focus).
+ * @param {"iso" | "top" | "front" | "side"} preset
+ */
+export function setCameraView(preset) {
+  const c = targetGroup.position;
+  orbit.target.copy(c);
+  if (preset === "top") camera.position.set(c.x, c.y + 14, c.z - 0.01);
+  else if (preset === "front") camera.position.set(c.x, c.y + 2, c.z + 12);
+  else if (preset === "side") camera.position.set(c.x + 12, c.y + 2, c.z);
+  else camera.position.set(c.x + 8, c.y + 6, c.z - 8);
+  lastTargetPos.copy(c);
+  orbit.update();
+  requestRender();
+}
+
 // --- Resize & label projection ------------------------------------------------
 // The observer only marks the size dirty; flushResize() does the work from the
 // render loop. ResizeObserver callbacks run AFTER the frame's rAF callbacks but

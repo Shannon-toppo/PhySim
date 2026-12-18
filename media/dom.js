@@ -25,12 +25,25 @@ function mustGetInput(id) {
 
 export const viewport = mustGet("viewport");
 export const modeButtons = /** @type {HTMLButtonElement[]} */ (Array.from(document.querySelectorAll("#toolbar button.mode")));
+export const spaceToggleBtn = /** @type {HTMLButtonElement} */ (mustGet("space-toggle"));
 export const resetBtn = mustGet("reset");
 export const simBtn = mustGet("simulate");
+export const motionModeEl = /** @type {HTMLSelectElement} */ (mustGet("motion-mode"));
 export const recBtn = mustGet("record");
 export const playBtn = /** @type {HTMLButtonElement} */ (mustGet("play"));
+export const playLoopEl = /** @type {HTMLInputElement} */ (mustGet("play-loop"));
+export const playScrubEl = /** @type {HTMLInputElement} */ (mustGet("play-scrub"));
+export const recLoadBtn = /** @type {HTMLButtonElement} */ (mustGet("rec-load"));
+export const recExportBtn = /** @type {HTMLButtonElement} */ (mustGet("rec-export"));
 export const recCountEl = mustGet("rec-count");
 export const timeScaleSel = /** @type {HTMLSelectElement} */ (mustGet("time-scale"));
+
+// Script execution controls & live metrics (pause / +1t / +10t / TPS).
+export const runBarEl = mustGet("run-bar");
+export const runPauseBtn = /** @type {HTMLButtonElement} */ (mustGet("run-pause"));
+export const runStep1Btn = /** @type {HTMLButtonElement} */ (mustGet("run-step1"));
+export const runStep10Btn = /** @type {HTMLButtonElement} */ (mustGet("run-step10"));
+export const runMetricsEl = mustGet("run-metrics");
 
 // CSV channel logging (media/logging.js owns the behaviour; the file is
 // written on the extension side).
@@ -79,6 +92,11 @@ export const vizTrailEl      = /** @type {HTMLInputElement} */ (mustGet("viz-tra
 export const vizTrailLenEl   = /** @type {HTMLSelectElement} */ (mustGet("viz-trail-len"));
 export const vizTrailClearBtn = mustGet("viz-trail-clear");
 export const vizVelEl        = /** @type {HTMLInputElement} */ (mustGet("viz-vel"));
+export const vizFollowEl     = /** @type {HTMLInputElement} */ (mustGet("viz-follow"));
+export const camIsoBtn       = /** @type {HTMLButtonElement} */ (mustGet("cam-iso"));
+export const camTopBtn       = /** @type {HTMLButtonElement} */ (mustGet("cam-top"));
+export const camFrontBtn     = /** @type {HTMLButtonElement} */ (mustGet("cam-front"));
+export const camSideBtn      = /** @type {HTMLButtonElement} */ (mustGet("cam-side"));
 
 // preset UI elements
 export const presetNameEl    = /** @type {HTMLInputElement} */ (mustGet("preset-name"));
@@ -86,6 +104,25 @@ export const presetListEl    = /** @type {HTMLSelectElement} */ (mustGet("preset
 export const presetSaveBtn   = mustGet("preset-save");
 export const presetLoadBtn   = mustGet("preset-load");
 export const presetDeleteBtn = mustGet("preset-delete");
+export const presetExportBtn = /** @type {HTMLButtonElement} */ (mustGet("preset-export"));
+export const presetImportBtn = /** @type {HTMLButtonElement} */ (mustGet("preset-import"));
+
+// Composite outputs + live time-series graph, properties editor & direct inputs (media/ioPanel.js).
+export const ioGraphCanvas   = /** @type {HTMLCanvasElement} */ (mustGet("io-graph"));
+export const ioGraphWindowEl = /** @type {HTMLSelectElement} */ (mustGet("io-graph-window"));
+export const ioGraphPauseBtn = /** @type {HTMLButtonElement} */ (mustGet("io-graph-pause"));
+export const ioGraphClearBtn = /** @type {HTMLButtonElement} */ (mustGet("io-graph-clear"));
+export const ioGraphLegendEl = mustGet("io-graph-legend");
+export const ioOutFilterEl   = /** @type {HTMLSelectElement} */ (mustGet("io-out-filter"));
+export const ioOutListEl     = mustGet("io-out-list");
+export const ioPropsListEl   = mustGet("io-props-list");
+export const ioPropLabelEl   = /** @type {HTMLInputElement} */ (mustGet("io-prop-label"));
+export const ioPropKindEl    = /** @type {HTMLSelectElement} */ (mustGet("io-prop-kind"));
+export const ioPropAddBtn    = /** @type {HTMLButtonElement} */ (mustGet("io-prop-add"));
+export const ioInKindEl      = /** @type {HTMLSelectElement} */ (mustGet("io-in-kind"));
+export const ioInChannelEl   = /** @type {HTMLInputElement} */ (mustGet("io-in-ch"));
+export const ioInAddBtn      = /** @type {HTMLButtonElement} */ (mustGet("io-in-add"));
+export const ioInListEl      = mustGet("io-in-list");
 
 // Single re-entry guard shared by ALL sync helpers — slider⇄number below AND
 // pose⇄gizmo in pose.js. The original monolith used one flag for both; keep

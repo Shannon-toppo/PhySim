@@ -314,7 +314,7 @@ test("stepping over stays suspended until the phase ends", t => {
   assert.equal(runner.readIo().outputNumbers[0], 3);
 });
 
-test("step into an API call goes to the next line, not into the prelude's phase guard", t => {
+test("step into an API call goes to the next line; a script function is stepped into", t => {
   const { runner, dir } = project({ "main.lua": `function f() return 1 end\nfunction onDraw()\n  screen.setColor(1, 2, 3)\n  screen.drawText(0, 0, f())\nend` });
   t.after(() => runner.dispose());
   const main = chunkName(path.join(dir, "main.lua"));
@@ -328,6 +328,130 @@ test("step into an API call goes to the next line, not into the prelude's phase 
   assert.equal(runner.resume("into"), "suspended");
   assert.deepEqual(at(), [main, 1], "a script function on the line is still stepped into");
   assert.equal(runner.resume("continue"), "completed");
+});
+
+test("step into a simulator: call walks through the prelude to the next line", t => {
+  const { runner, dir } = project({ "main.lua": `function onTick()\n  simulator:setInputNumber(5, 1)\n  n = 1\nend` });
+  t.after(() => runner.dispose());
+  const main = chunkName(path.join(dir, "main.lua"));
+  runner.start();
+  runner.setBreakpoints([{ source: main, line: 2 }]);
+  assert.equal(runner.tick(), "suspended");
+  runner.setBreakpoints([]);
+  assert.equal(runner.resume("into"), "suspended");
+  assert.deepEqual([runner.stack()[0].source, runner.stack()[0].line], [main, 3]);
+  assert.equal(runner.lastStopReason(), "step");
+  assert.equal(runner.resume("continue"), "completed");
+});
+
+test("breakpoints move to the first line with code; past the end, in a missing file or one that does not compile they do not bind", t => {
+  const { runner, dir } = project({ "main.lua": "n = 0\n\n-- note\nfunction onTick()\n  n = n + 1\nend\n\n", "bad.lua": "x = = 1" });
+  t.after(() => runner.dispose());
+  const main = chunkName(path.join(dir, "main.lua"));
+  const resolved = runner.setBreakpoints([
+    { source: main, line: 2 }, { source: main, line: 3 }, { source: main, line: 5 }, { source: main, line: 8 },
+    { source: chunkName(path.join(dir, "none.lua")), line: 1 }, { source: chunkName(path.join(dir, "bad.lua")), line: 1 }
+  ]);
+  assert.deepEqual(resolved.map(b => [b.verified, b.line]), [[true, 4], [true, 4], [true, 5], [false, 8], [false, 1], [false, 1]]);
+  assert.match(resolved[3].message, /no code on or after/);
+  assert.match(resolved[4].message, /could not be read/);
+  assert.match(resolved[5].message, /syntax error/);
+  // Lines 2 and 3 both bound at 4, once: the top level stops there one time.
+  assert.equal(runner.start(), "suspended");
+  assert.equal(runner.stack()[0].line, 4);
+  assert.equal(runner.lastStopReason(), "breakpoint");
+  assert.equal(runner.resume("continue"), "completed");
+  assert.equal(runner.tick(), "suspended");
+  assert.equal(runner.stack()[0].line, 5);
+  runner.setBreakpoints([]);
+  assert.equal(runner.resume("continue"), "completed");
+});
+
+test("a step off the end of a callback stops in the next one: onDraw in the same tick, onTick in the next", t => {
+  const { runner, dir } = project({ "main.lua": "function onTick()\n  v = 1\nend\nfunction onDraw()\n  screen.drawClear()\nend" });
+  t.after(() => runner.dispose());
+  const main = chunkName(path.join(dir, "main.lua"));
+  const line = () => runner.stack()[0].line;
+  runner.start();
+  runner.setBreakpoints([{ source: main, line: 2 }]);
+  assert.equal(runner.tick(), "suspended");
+  runner.setBreakpoints([]);
+  // Step until onDraw: through onTick's last line, off its end, onto onDraw's first.
+  let steps = 0;
+  while (line() !== 5 && steps++ < 5) assert.equal(runner.resume("over"), "suspended");
+  assert.equal(line(), 5);
+  assert.equal(runner.lastStopReason(), "step");
+  // Off the end of onDraw, the last phase: the tick completes, and the next one stops in onTick.
+  while (runner.resume("over") === "suspended" && steps++ < 10) assert.ok(line() >= 5, "still in onDraw");
+  assert.equal(runner.state, "ready");
+  assert.equal(runner.tick(), "suspended");
+  assert.equal(line(), 2);
+  assert.equal(runner.lastStopReason(), "step");
+  assert.equal(runner.resume("continue"), "completed");
+  assert.equal(runner.tick(), "completed", "continue drops the step");
+});
+
+test("pause stops at the next tick's first line of the user's code, onLBSimulatorTick first; it is a no-op while suspended", t => {
+  const { runner, dir } = project({ "main.lua": "function onLBSimulatorTick(sim, ticks)\n  lb = ticks\nend\nfunction onTick()\n  v = lb\nend" });
+  t.after(() => runner.dispose());
+  const main = chunkName(path.join(dir, "main.lua"));
+  runner.start();
+  assert.equal(runner.tick(), "completed");
+  runner.requestPause();
+  assert.equal(runner.tick(), "suspended");
+  assert.deepEqual([runner.stack()[0].source, runner.stack()[0].line], [main, 2]);
+  assert.equal(runner.lastStopReason(), "pause");
+  // Breakpoints can be resolved while suspended (the file is compiled, not run).
+  assert.deepEqual(runner.setBreakpoints([{ source: main, line: 4 }]).map(b => [b.verified, b.line]), [[true, 4]]);
+  runner.setBreakpoints([]);
+  runner.requestPause();
+  assert.equal(runner.resume("continue"), "completed", "a pause asked while suspended changes nothing");
+  assert.equal(runner.tick(), "completed");
+});
+
+test("a dropped pause leaves nothing behind: the next one stops, and says it is a pause", t => {
+  // onDraw only, on a monitor that is off: the pause finds no user code to land in.
+  const { runner, dir } = project({ "main.lua": "function onDraw()\n  screen.drawClear()\nend" },
+    { screens: [{ number: 1, size: "1x1", poweredOn: false, portrait: false }] });
+  t.after(() => runner.dispose());
+  const main = chunkName(path.join(dir, "main.lua"));
+  runner.start();
+  runner.requestPause();
+  assert.equal(runner.tick(), "completed");
+  assert.equal(runner.tick(), "completed");
+  runner.configureScreen({ number: 1, size: "1x1", poweredOn: true, portrait: false });
+  runner.requestPause();
+  assert.equal(runner.tick(), "suspended");
+  assert.deepEqual([runner.stack()[0].source, runner.stack()[0].line, runner.lastStopReason()], [main, 2, "pause"]);
+  assert.equal(runner.resume("continue"), "completed");
+  runner.setBreakpoints([{ source: main, line: 2 }]);
+  assert.equal(runner.tick(), "suspended");
+  assert.equal(runner.lastStopReason(), "breakpoint");
+  runner.setBreakpoints([]);
+  assert.equal(runner.resume("continue"), "completed");
+});
+
+test("step into a require line stops in the module, not in the engine's loader", t => {
+  const { runner, dir } = project({ "main.lua": "\nrequire(\"mod\")\nx = 1", "mod.lua": "y = 2\nz = 3" });
+  t.after(() => runner.dispose());
+  const main = chunkName(path.join(dir, "main.lua"));
+  runner.setBreakpoints([{ source: main, line: 2 }]);
+  assert.equal(runner.start(), "suspended");
+  runner.setBreakpoints([]);
+  assert.equal(runner.resume("into"), "suspended");
+  const top = runner.stack()[0];
+  assert.deepEqual([top.source, top.line], [chunkName(path.join(dir, "mod.lua")), 1]);
+  assert.equal(runner.resume("continue"), "completed");
+});
+
+test("a pause or step with no user code to land in is dropped after one tick", t => {
+  const { runner } = project({ "main.lua": "x = 1" });
+  t.after(() => runner.dispose());
+  runner.start();
+  runner.requestPause();
+  assert.equal(runner.tick(), "completed");
+  assert.equal(runner.tick(), "completed");
+  assert.equal(runner.tick(), "completed");
 });
 
 test("drawMap fills with the ocean colour instead of failing; map.* converts coordinates", t => {

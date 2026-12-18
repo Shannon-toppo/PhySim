@@ -3,14 +3,14 @@
 // vscode, so the tests drive it in Node; extension.ts wraps it in the few
 // lines VSCode needs for an inline adapter.
 //
-// What the engine offers, and so what this offers: line breakpoints, step
-// into / over / out, the call stack, locals and upvalues, table expansion and
-// expression evaluation while stopped. What it does not:
-//   - Pause. The engine suspends only at a breakpoint or step, never on
-//     request from outside, so the pause button is refused rather than faked.
-//   - Stepping across ticks. A step that runs off the end of onTick or onDraw
-//     finishes the tick and the script runs on; set a breakpoint to stop in
-//     the next tick.
+// What the engine offers, and so what this offers: line breakpoints (moved to
+// the first line that holds code), step into / over / out — carried into the
+// next callback when a step runs off the end of one, the next tick's included
+// — pause, the call stack, locals and upvalues, table expansion and
+// expression evaluation while stopped.
+//
+// Pause stops at the start of the next tick. Ticks are short (the instruction
+// budget ends a runaway one within milliseconds), so that is never far off.
 //
 // A stopped script holds the whole simulation: ticks, and with them the
 // monitors, wait until it continues. The panel stays usable and its changes
@@ -20,7 +20,7 @@ import type {
   Breakpoint, DebugHandle, DebugValue, StepMode, Variable
 } from "@stormcat-works/storm-lua-engine" with { "resolution-mode": "import" };
 import type { RequestName, Requests } from "./engine/protocol";
-import type { LogLine } from "./engine/runner";
+import type { LogLine, ResolvedBreakpoint, StopReason } from "./engine/runner";
 import { chunkFile, chunkName } from "./engine/sourceRoots";
 import type { ErrorPlace } from "./engine/scriptError";
 import { BUILTIN_GLOBALS, isLuaTruthy, parseHitCondition, parseLogTemplate } from "./debugConditions";
@@ -55,21 +55,31 @@ interface DapRequest extends DapMessage {
   arguments?: Record<string, unknown>;
 }
 
-/** What a `variablesReference` stands for. Valid for one stop only. */
-type VariableScope =
-  | { kind: "locals"; level: number }
-  | { kind: "upvalues"; level: number }
-  | { kind: "globals"; level: number }
-  | { kind: "table"; handle: DebugHandle };
-
-interface BreakpointMeta {
-  point: Breakpoint;
+/** A breakpoint as the client set it; the id names it in later `breakpoint` events. */
+interface ClientBreakpoint {
+  id: number;
+  /** The line the client asked for. */
+  line: number;
+  /** The line the run bound it to (the first line on or after `line` that holds code), once known. */
+  bound?: number;
   condition?: string;
   hitCondition?: string;
   hitPredicate?: (hits: number) => boolean;
   logMessage?: string;
   hits: number;
 }
+
+/** A resolved breakpoint in DAP's shape. */
+function dapBreakpoint(id: number, r: ResolvedBreakpoint): Record<string, unknown> {
+  return { id, verified: r.verified, line: r.line, ...(r.message !== undefined ? { message: r.message } : {}) };
+}
+
+/** What a `variablesReference` stands for. Valid for one stop only. */
+type VariableScope =
+  | { kind: "locals"; level: number }
+  | { kind: "upvalues"; level: number }
+  | { kind: "globals"; level: number }
+  | { kind: "table"; handle: DebugHandle };
 
 const decoder = new TextDecoder("utf-8", { fatal: false });
 
@@ -118,7 +128,10 @@ export class PhysimDebugSession {
   private launched = false;
   private ended = false;
   /** Breakpoints as last set by the client, per source file. */
-  private breakpoints = new Map<string, BreakpointMeta[]>();
+  private breakpoints = new Map<string, ClientBreakpoint[]>();
+  private nextBreakpointId = 1;
+  /** The ids of the breakpoints sent with the launch, in order, until the run says where they bound. */
+  private launchIds: number[] | null = null;
   private scopes = new Map<number, VariableScope>();
   private nextScope = 1;
   /** Suppresses the next `continued` event emitted by an internal conditional/logpoint auto-continue. */
@@ -128,13 +141,24 @@ export class PhysimDebugSession {
 
   // --- Events from the running script ----------------------------------------
 
-  scriptStopped(reason: "breakpoint" | "step"): void {
+  scriptStopped(reason: StopReason): void {
     this.scopes.clear();
     if (reason === "breakpoint" && this.hasFilteredBreakpoints()) {
       void this.handleConditionalStop();
       return;
     }
     this.event("stopped", { reason, threadId: THREAD_ID, allThreadsStopped: true });
+  }
+
+  /** Where the breakpoints sent with the launch bound. */
+  breakpointsResolved(resolved: ResolvedBreakpoint[]): void {
+    const ids = this.launchIds;
+    this.launchIds = null;
+    if (!ids) return;
+    this.noteBound(ids, resolved);
+    resolved.forEach((r, i) => {
+      if (ids[i] !== undefined) this.event("breakpoint", { reason: "changed", breakpoint: dapBreakpoint(ids[i], r) });
+    });
   }
 
   scriptContinued(): void {
@@ -219,7 +243,11 @@ export class PhysimDebugSession {
       case "configurationDone":
         if (!this.program) throw new Error("launch must come before configurationDone");
         this.launched = true;
-        await this.host.launch({ program: this.program, breakpoints: this.allBreakpoints() });
+        {
+          const { ids, points } = this.allBreakpoints();
+          this.launchIds = ids;
+          await this.host.launch({ program: this.program, breakpoints: points });
+        }
         return undefined;
 
       case "threads":
@@ -265,7 +293,10 @@ export class PhysimDebugSession {
         return undefined;
 
       case "pause":
-        throw new Error("PhySim cannot pause a running script. Set a breakpoint instead.");
+        // Answered at once; the stop arrives as a `stopped` event. Already
+        // suspended, it does nothing.
+        await this.host.request("pause", {});
+        return undefined;
 
       case "terminate":
       case "disconnect":
@@ -284,51 +315,78 @@ export class PhysimDebugSession {
     const wanted = Array.isArray(args.breakpoints)
       ? args.breakpoints as Array<{ line?: unknown; condition?: unknown; hitCondition?: unknown; logMessage?: unknown }>
       : [];
-    const results: Array<{ verified: boolean; line?: number; message?: string }> = [];
-    const metas: BreakpointMeta[] = [];
-
-    for (const b of wanted) {
+    const trimmed = (v: unknown): string | undefined =>
+      typeof v === "string" && v.trim() !== "" ? v.trim() : undefined;
+    // One entry per requested breakpoint, in order; a line that is no line is never sent.
+    const asked = wanted.map(b => {
       const line = Math.round(Number(b.line));
-      if (!file || !Number.isFinite(line) || line <= 0) {
-        results.push({ verified: false, ...(Number.isFinite(line) && line > 0 ? { line } : {}) });
-        continue;
-      }
-      const condition = typeof b.condition === "string" && b.condition.trim() !== "" ? b.condition.trim() : undefined;
-      const hitCondition = typeof b.hitCondition === "string" && b.hitCondition.trim() !== "" ? b.hitCondition.trim() : undefined;
-      const logMessage = typeof b.logMessage === "string" && b.logMessage !== "" ? b.logMessage : undefined;
-      let hitPredicate: ((hits: number) => boolean) | undefined;
-      if (hitCondition !== undefined) {
-        const parsed = parseHitCondition(hitCondition);
-        if (!parsed) {
-          results.push({ verified: false, line, message: `Invalid hit condition: "${hitCondition}"` });
-          continue;
-        }
-        hitPredicate = parsed;
-      }
-      metas.push({
-        point: { source: chunkName(file), line },
-        condition,
+      const hitCondition = trimmed(b.hitCondition);
+      const hitPredicate = hitCondition !== undefined ? parseHitCondition(hitCondition) : undefined;
+      return {
+        id: this.nextBreakpointId++,
+        line: Number.isFinite(line) && line > 0 ? line : null,
+        condition: trimmed(b.condition),
         hitCondition,
         hitPredicate,
-        logMessage,
+        // A hit condition that does not parse keeps the breakpoint out of the run.
+        invalid: hitCondition !== undefined && !hitPredicate
+          ? `Invalid hit condition: "${hitCondition}"`
+          : undefined,
+        logMessage: typeof b.logMessage === "string" && b.logMessage !== "" ? b.logMessage : undefined,
+        hits: 0
+      };
+    });
+    const unbound = (b: { id: number; line: number | null }, message: string) =>
+      ({ id: b.id, verified: false, ...(b.line !== null ? { line: b.line } : {}), message });
+    if (!file) return { breakpoints: asked.map(b => unbound(b, "The source has no file path.")) };
+    const kept: ClientBreakpoint[] = [];
+    for (const b of asked) {
+      if (b.line === null || b.invalid !== undefined) continue;
+      kept.push({
+        id: b.id,
+        line: b.line,
+        condition: b.condition,
+        hitCondition: b.hitCondition,
+        hitPredicate: b.hitPredicate ?? undefined,
+        logMessage: b.logMessage,
         hits: 0
       });
-      results.push({ verified: true, line });
     }
-
-    if (file) {
-      this.breakpoints.set(file, metas);
-      // Before launch they travel with the launch itself; after it, straight to the run.
-      if (this.launched && !this.ended) {
-        await this.host.request("setBreakpoints", { points: this.allBreakpoints() });
-      }
+    this.breakpoints.set(file, kept);
+    // Before launch they travel with the launch and are confirmed by `breakpoint`
+    // events once the run has looked at the file; after it, the run answers now.
+    const where = new Map<number, ResolvedBreakpoint>();
+    if (this.launched && !this.ended && !this.noDebug) {
+      this.launchIds = null;
+      const { ids, points } = this.allBreakpoints();
+      const resolved = await this.host.request("setBreakpoints", { points });
+      this.noteBound(ids, resolved);
+      ids.forEach((id, i) => { if (resolved[i]) where.set(id, resolved[i]); });
+      // Other files' breakpoints were answered too; those still waiting for
+      // the launch's answer (which this one replaces) hear it as events.
+      const here = new Set(asked.map(b => b.id));
+      for (const [id, r] of where) if (!here.has(id)) this.event("breakpoint", { reason: "changed", breakpoint: dapBreakpoint(id, r) });
     }
-    return { breakpoints: results };
+    return {
+      breakpoints: asked.map(b => {
+        const r = where.get(b.id);
+        if (r) return dapBreakpoint(b.id, r);
+        if (b.line === null) return unbound(b, "Not a line number.");
+        if (b.invalid !== undefined) return unbound(b, b.invalid);
+        return unbound(b, this.noDebug ? "Breakpoints are ignored when running without debugging." : "Bound when the script runs.");
+      })
+    };
   }
 
-  private allBreakpoints(): Breakpoint[] {
-    if (this.noDebug) return [];
-    return Array.from(this.breakpoints.values()).flatMap(list => list.map(m => m.point));
+  /** Every breakpoint, in a fixed order, with the ids that name them to the client. */
+  private allBreakpoints(): { ids: number[]; points: Breakpoint[] } {
+    const ids: number[] = [];
+    const points: Breakpoint[] = [];
+    if (this.noDebug) return { ids, points };
+    for (const [file, list] of this.breakpoints) {
+      for (const b of list) { ids.push(b.id); points.push({ source: chunkName(file), line: b.line }); }
+    }
+    return { ids, points };
   }
 
   private hasFilteredBreakpoints(): boolean {
@@ -340,13 +398,26 @@ export class PhysimDebugSession {
     return false;
   }
 
-  private findBreakpoint(source: string, line: number): BreakpointMeta | undefined {
-    for (const list of this.breakpoints.values()) {
-      for (const m of list) {
-        if (m.point.source === source && m.point.line === line) return m;
+  /** The breakpoint a stop at `line` of chunk `source` came from: where it bound, or (not yet told) where it was asked for. */
+  private findBreakpoint(source: string, line: number): ClientBreakpoint | undefined {
+    for (const [file, list] of this.breakpoints) {
+      if (chunkName(file) !== source) continue;
+      for (const b of list) {
+        if ((b.bound ?? b.line) === line) return b;
       }
     }
     return undefined;
+  }
+
+  /** Remember where the run bound the breakpoints named by `ids`. */
+  private noteBound(ids: readonly number[], resolved: readonly ResolvedBreakpoint[]): void {
+    const byId = new Map<number, ClientBreakpoint>();
+    for (const list of this.breakpoints.values()) for (const b of list) byId.set(b.id, b);
+    ids.forEach((id, i) => {
+      const b = byId.get(id);
+      const r = resolved[i];
+      if (b && r) b.bound = r.verified ? r.line : undefined;
+    });
   }
 
   private async handleConditionalStop(): Promise<void> {

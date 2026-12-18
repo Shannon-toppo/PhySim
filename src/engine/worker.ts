@@ -131,12 +131,12 @@ function postFrames(): void {
  * latest changed frames once after the burst instead of shipping intermediate
  * ones that would be overwritten immediately.
  */
-function settle(outcome: "completed" | "suspended", reason: "breakpoint" | "step", flushFrames = true): boolean {
+function settle(outcome: "completed" | "suspended", flushFrames = true): boolean {
   if (!runner) return false;
   if (outcome === "suspended") {
     postFrames();
     stopTimer();
-    post({ type: "stopped", reason });
+    post({ type: "stopped", reason: runner.lastStopReason() });
     return false;
   }
   if (runner.state === "exited") {
@@ -159,7 +159,7 @@ function runTickBurst(count: number): boolean {
       metricsTicks++;
       ran = true;
       if (ioStream) ioBatch.push(runner.readIoSample());
-      if (!settle(outcome, "breakpoint", false)) {
+      if (!settle(outcome, false)) {
         if (ioBatch.length > 0) post({ type: "io", samples: ioBatch });
         flushScriptPose();
         postMetrics(true);
@@ -226,7 +226,7 @@ async function start(msg: Extract<ToWorker, { type: "start" }>): Promise<void> {
     for (const [ch, val] of options.heldBools ?? []) runner.holdInputBool(ch, val);
     runner.setPhysState(options.phys);
     runner.setTickRate(TICKS_PER_SEC * timeScale);
-    runner.setBreakpoints(options.breakpoints);
+    post({ type: "breakpoints", resolved: runner.setBreakpoints(options.breakpoints) });
     // Before the script's top level runs, so its first tick sees them.
     const queued = early ?? [];
     early = null;
@@ -239,7 +239,7 @@ async function start(msg: Extract<ToWorker, { type: "start" }>): Promise<void> {
     }
     flushScriptPose();
     postMetrics(true);
-    if (settle(outcome, "breakpoint")) resumeTicking();
+    if (settle(outcome)) resumeTicking();
   } catch (err) {
     early = null;
     fail(err);
@@ -254,13 +254,13 @@ const handlers: { [K in RequestName]: (r: VehicleRunner, args: Requests[K]["args
     // request's answer. A Lua error raised while resuming ends the run instead.
     queueMicrotask(() => {
       try {
-        const reason = a.mode === "continue" ? "breakpoint" : "step";
-        if (settle(r.resume(a.mode), reason)) resumeTicking();
+        if (settle(r.resume(a.mode))) resumeTicking();
       } catch (err) {
         fail(err);
       }
     });
   },
+  pause: r => r.requestPause(),
   stack: r => r.stack(),
   locals: (r, a) => r.locals(a.level),
   upvalues: (r, a) => r.upvalues(a.level),

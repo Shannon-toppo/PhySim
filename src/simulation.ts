@@ -12,7 +12,7 @@ import { EngineSession } from "./engine/session";
 import type { RunMetrics } from "./engine/protocol";
 import type { ErrorPlace } from "./engine/scriptError";
 import { PhysState, ZERO_STATE, sanitizeTimeScale } from "./engine/physState";
-import type { IoSample, LogLine, PropertyInput, PropertyRecord, ScreenFrame } from "./engine/runner";
+import type { IoSample, LogLine, PropertyInput, PropertyRecord, ResolvedBreakpoint, ScreenFrame, StopReason } from "./engine/runner";
 import { IO_CHANNELS } from "./engine/runner";
 import { ScreenInfo, ScreenRequest, TouchState, sanitizeScreenRequest } from "./engine/screens";
 import { ControlsInfo, NO_CONTROLS, controlNumber, sliderValue } from "./engine/controls";
@@ -91,7 +91,9 @@ export class Simulation {
   onStarted: ((entry: string, files: string[]) => void) | null = null;
   /** The run is over. Not fired for a run replaced by the next start(). */
   onEnded: ((reason: EndReason, message?: string, where?: ErrorPlace) => void) | null = null;
-  onStopped: ((reason: "breakpoint" | "step") => void) | null = null;
+  onStopped: ((reason: StopReason) => void) | null = null;
+  /** Where the breakpoints a run started with bound (before its top level ran). */
+  onBreakpoints: ((resolved: ResolvedBreakpoint[]) => void) | null = null;
   onContinued: (() => void) | null = null;
 
   isRunning(): boolean { return this.session !== null; }
@@ -150,6 +152,7 @@ export class Simulation {
           this.loadedFiles = files;
           this.onStarted?.(request.entry, files);
         },
+        breakpoints: resolved => { if (this.session === session) this.onBreakpoints?.(resolved); },
         screens: screens => {
           if (this.session !== session) return;
           this.screens = screens;

@@ -13,12 +13,14 @@ import { createRequire } from "node:module";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 const require = createRequire(import.meta.url);
 const { Simulation } = require("../out/simulation.js");
 const { runBuild } = require("../out/buildRunner.js");
 
-const BUNDLED_LUA = path.resolve(new URL("../lua", import.meta.url).pathname);
+// fileURLToPath, not URL.pathname: on Windows the latter is "/D:/…", which no require root can be.
+const BUNDLED_LUA = fileURLToPath(new URL("../lua", import.meta.url));
 
 function writeScript(source) {
   const dir = mkdtempSync(path.join(tmpdir(), "physim-feat-"));

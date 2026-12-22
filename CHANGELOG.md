@@ -4,6 +4,14 @@ PhySim の主な変更点です。各バージョンの詳細は [GitHub Release
 
 ## [Unreleased]
 
+## [1.2.2] - 2026-12-22
+
+### 変更
+- 3D ビューを、表示が変わったときだけ描画するようにしました。以前は何も操作していない間も描画を続けていました。Simulate / Play の間は、これまでどおり毎フレーム描画します。
+- パネルやモニターのウィンドウが隠れている間は、モニターの描画データを送らないようにしました。再び表示すると、最新の画面を描き直します。
+- モニターの描画データの送信が追いつかないときは、途中のフレームを飛ばして最新のフレームを送るようにしました。
+- 同梱の three.js を minify 版に替えました。
+
 ## [1.2.1] - 2026-10-24
 
 ### 修正
@@ -137,7 +145,8 @@ VS Code Marketplace で公開した最初のバージョンです（プレビュ
 
 - 最初の公開版。
 
-[Unreleased]: https://github.com/Shannon-toppo/PhySim/compare/1.2.1...HEAD
+[Unreleased]: https://github.com/Shannon-toppo/PhySim/compare/1.2.2...HEAD
+[1.2.2]: https://github.com/Shannon-toppo/PhySim/releases/tag/1.2.2
 [1.2.1]: https://github.com/Shannon-toppo/PhySim/releases/tag/1.2.1
 [1.2.0]: https://github.com/Shannon-toppo/PhySim/releases/tag/1.2.0
 [1.1.2]: https://github.com/Shannon-toppo/PhySim/releases/tag/1.1.2

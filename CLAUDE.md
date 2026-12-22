@@ -311,7 +311,7 @@ User-facing host text is translated; the webview panel is not.
 
 ## Where the 2.x README lives
 
-**While 2.x is a pre-release, the user-facing documents at their usual paths are the 1.x ones and must be left alone**: `README.md`, `doc/README_en.md` and `CHANGELOG.md` are byte-for-byte what 1.2.1 shipped. Stable users are still on 1.2.1, and those are the files GitHub and the Marketplace show them. (The maintainer's instruction, 2026-11-13.)
+**While 2.x is a pre-release, the user-facing documents at their usual paths are the 1.x ones and must be left alone**: `README.md`, `doc/README_en.md` and `CHANGELOG.md` are byte-for-byte what 1.2.2 shipped. Stable users are still on 1.2.2, and those are the files GitHub and the Marketplace show them. (The maintainer's instruction, 2026-11-13.)
 
 The 2.x versions live beside them in `doc/next/`: `README.md` (Japanese), `README_en.md`, `CHANGELOG.md`. **Edit those.** Each opens with a one-line note saying what it is; when 2.x is released, the three files move to their usual paths (replacing the 1.x ones), the notes come out, the language links at the top go back to the absolute GitHub URLs, and `README_en.md`'s link to the changelog becomes `../CHANGELOG.md` again.
 

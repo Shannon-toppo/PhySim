@@ -100,6 +100,14 @@ PhySimがマイコンのLuaを自分で実行するようになりました。Lu
 - 自動テストはmacOSのNodeでだけ実行しました。実際のVS Code上での動作（パネルへのモニター表示、デバッグUI、F6 / F7のキー割り当て、`.vsix`からのインストール）と、Windows・Linuxでの動作はまだ確かめていません。
 - Storm Lua EngineはNode 22.18以降を求めます。これを満たすNodeを同梱した最初のVS Codeがどのバージョンかは確かめていません。`engines.vscode`の`^1.101.0`が正しいかは、この点を確かめてから決めます。
 
+## [1.2.2] - 2026-12-22
+
+### 変更
+- 3Dビューを、表示が変わったときだけ描画するようにしました。以前は何も操作していない間も描画を続けていました。Simulate / Playの間は、これまでどおり毎フレーム描画します。
+- パネルやモニターのウィンドウが隠れている間は、モニターの描画データを送らないようにしました。再び表示すると、最新の画面を描き直します。
+- モニターの描画データの送信が追いつかないときは、途中のフレームを飛ばして最新のフレームを送るようにしました。
+- 同梱のthree.jsをminify版に替えました。
+
 ## [1.2.1] - 2026-10-24
 
 ### 修正
@@ -237,6 +245,7 @@ VS Code Marketplaceで公開した最初のバージョンです（プレビュ�
 [2.0.2]: https://github.com/Shannon-toppo/PhySim/releases/tag/2.0.2
 [2.0.1]: https://github.com/Shannon-toppo/PhySim/releases/tag/2.0.1
 [2.0.0]: https://github.com/Shannon-toppo/PhySim/releases/tag/2.0.0
+[1.2.2]: https://github.com/Shannon-toppo/PhySim/releases/tag/1.2.2
 [1.2.1]: https://github.com/Shannon-toppo/PhySim/releases/tag/1.2.1
 [1.2.0]: https://github.com/Shannon-toppo/PhySim/releases/tag/1.2.0
 [1.1.2]: https://github.com/Shannon-toppo/PhySim/releases/tag/1.1.2
